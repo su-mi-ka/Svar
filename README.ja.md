@@ -1,4 +1,4 @@
-# Svar 0.8.0 — AIのためのシェル言語・仕様書
+# Svar 0.9.0 — AIのためのシェル言語・仕様書
 
 Seraph's Voice, Again, Reply。
 
@@ -17,6 +17,7 @@ Svar は、Bashの命令・Linuxコマンド・PythonやNodeのコードを一�
 ```sh
 bash bin/svar examples/superset.svar
 bash bin/svar --plan examples/superset.svar
+bash bin/svar --brief examples/superset.svar
 bash bin/svar --as me build.sh arg1 arg2
 bash bin/svar --as me -s < command.sh
 bash bin/svar --again /tmp/svar.XXXXXX script.svar
@@ -118,6 +119,8 @@ END
 
 埋める値を自動でシェルの引用にしません。任意のデータはパイプ・`SVAR_ITEM`・ファイルで渡してください。素のBashの塊と一行の口は参照を埋めません。
 
+名乗りのある記術で、上で付いた名前の `{名前.out}`・`{名前.err}`・`{名前.state}`・`{名前.code}`・`{名前.path}` がBashの塊に書かれていると、走らせる前に分かるように知らせます。`--plan` と塊の声に `literal`（行番号と字）が付き、返事に一行出ます。塊の中身は一字も変えず、状態と終了コードも変えません。値が要る時は、名前付きの文（`sh("…{名前.out}…")`）か `{名前.path}` を読む形にします。
+
 ## 5. 印
 
 | 印 | 意味 |
@@ -139,7 +142,9 @@ END
 
 ## 6. 並列・順番・パイプ
 
-待つ相手の無い名前付きの行は波0。それ以外は待つ相手の一番遅い波+1。同じ波は最大 `SVAR_PAR` 本まで同時に走り、その波が全部終わってから次の波へ進みます。出力の声はファイル順です。
+待つ相手の無い名前付きの行は波0。それ以外は待つ相手の一番遅い波+1です。波は声を出す順番で、壁ではありません。
+
+行は、待つ相手（受け手・読んだ行・`@verify` と `@serve` の中で読んだ行）が全部終わり、走っている行が `SVAR_PAR` 本に満たなければ、すぐ始まります。関係の無い行や、前の波の残りは待ちません。Bashの塊は上の全部を待ち、塊の後ろの行はその塊を待ちます。声は波の順（同じ波の中は書いた順）で、その波の行が全部終わった所で出します。
 
 - `a.call` はaの終了後、成功でも失敗でも実行します。
 - `a?.call` はaが `ok` の時だけ実行します。
@@ -211,7 +216,17 @@ END
 
 最後は `{"reply":{"text":"…"},"summary":{…}}` です。返事は完了・前の結果・未確認・失敗・未実行・停止したサービスを分けます。summaryは全体のstate、actor、shebang、impl、work、cwd、args、lines、observedを持ちます。
 
-`--plan` は命令を実行せず、名前・種類・波・待つ名前・副作用の宣言を返します。
+`--plan` は命令を実行せず、名前・種類・波・待つ名前・副作用の宣言を返します。Bashの塊に埋まらない参照があれば `literal` も返します。
+
+### 軽い返り `--brief`
+
+`--brief` か `SVAR_BRIEF=1` で、読む量だけを減らします。状態・終了コード・置き場のファイルは変わりません。
+
+- `ok` でない行は、上の形のまま全部出します。
+- `ok` の行は `line`・`name`・`state` と、空でない `out`・`err` を出します。`note`・`verified`・`truncated`・`items`（総数）・`attempts`（2以上）・`reused`・`serving`・`normalized`・`literal` は当てはまる時だけ出します。
+- 後ろの行に読まれた `ok` の行（受け手・パイプ・`{名前.…}`・`@verify` と `@serve` の中で読まれた行）は、出力を声に載せません。置き場の中でそれを持つファイルの名を `out_file` に返します。
+- 止めた常駐は `line`・`name`・`stopped` と、空でない `out`・`err` を出します。
+- summaryは `state` と `work`（`--again` の時は `again` も）です。
 
 ### 大きな出力と改行
 
@@ -259,6 +274,7 @@ Windowsの `-c` は照合無しで8,185バイト以上なら拒否します。�
 | `SVAR_MAX` | 4000 | 表示する一欄の文字数 |
 | `SVAR_EACH_MAX` | 256 | 一つの `|*` の項目数上限 |
 | `SVAR_SERVE_WAIT` | 30 | 準備確認の秒数 |
+| `SVAR_BRIEF` | 0 | 1 で軽い返り（`--brief` と同じ） |
 | `SVAR_WSL_DISTRO` | なし | WSLのディストリビューション |
 | `SVAR_PYTHON` / `SVAR_NODE` | PATH | 実行するインタプリタ |
 | `TMPDIR` | `/tmp` | 作業記録を作る場所 |
@@ -282,5 +298,7 @@ rye-fencesから受け取ったのは、走っていない検査を成功に数�
 berylxから受け取ったのは、組み立てと実行を分け、依存と副作用を表し、不明な結果を送り直す前に読み戻す考え方です。
 
 0.8.0ではBashの塊、引数、作業場所、write、出力ファイル、再開、行ごとの並列、一時サービス、英日メッセージを一つの解釈器にまとめました。古いPython実装は廃止しています。
+
+0.9.0では、波の壁を外しました（待つ相手が終われば、関係の無い行を待たずに始まる）。軽い返り `--brief` と、Bashの塊に書かれた埋まらない参照の知らせ（`literal`）を足しました。複数の殻から同時に打つ形（24本の一行の口、8本の同時の write）も柵にしています。
 
 ライセンスは [MIT](LICENSE) です。

@@ -23,7 +23,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.8.0
+SVAR_VERSION=0.9.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 if [[ -v LC_ALL ]]; then CHILD_LC=(env "LC_ALL=$LC_ALL"); else CHILD_LC=(env -u LC_ALL); fi
@@ -35,6 +35,7 @@ SVAR_WSL_DISTRO=${SVAR_WSL_DISTRO:-}
 SVAR_EACH_MAX=${SVAR_EACH_MAX:-256}
 SVAR_IN=${SVAR_IN:-}
 SVAR_SERVE_WAIT=${SVAR_SERVE_WAIT:-30}
+SVAR_BRIEF=${SVAR_BRIEF:-0}
 if type -P iconv >/dev/null; then HAVE_ICONV=1; else HAVE_ICONV=0; fi
 AGAIN_FROM='' ONE_NORM='' AST='' AREASON='' EST='' EREASON='' JST='' JREASON=''
 case ${OSTYPE:-} in msys*|cygwin*) ONWIN=1 ;; *) ONWIN=0 ;; esac
@@ -143,14 +144,18 @@ declare -A MSG_EN=(
   [rt_reply_skipped]='Skipped: %s'
   [rt_reply_served]='Started and stopped at the end of the run: %s'
   [rt_empty_run]='Nothing ran.'
+  [rt_reply_literal]='Passed to Bash unchanged (Svar does not substitute inside Bash blocks): %s'
+  [rt_literal_item]='%s (line %s)'
+  [rt_line_lost]='the step ended without recording a result'
+  [rt_brief_value]='Unsupported SVAR_BRIEF "%s". Use 0 or 1.'
   [rt_command]='command'
   [rt_refused]='Command not run because the input failed validation: %s'
   [bad_language]='Unsupported SVAR_LANG "%s". Use en or ja.'
   [catalog_error]='svar: missing or invalid message %s [%s]'
-  [help]='svar 0.8.0 — run Bash scripts and named steps
-Usage: svar [--as NAME] [--in DIR] [--again WORK] [--plan] FILE [ARG ...]
-       svar --as NAME [--len BYTES] [--sha256 HEX] -c COMMAND
-       svar --as NAME [--len BYTES] [--sha256 HEX] -s < COMMAND_FILE
+  [help]='svar 0.9.0 — run Bash scripts and named steps
+Usage: svar [--as NAME] [--in DIR] [--again WORK] [--plan] [--brief] FILE [ARG ...]
+       svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -c COMMAND
+       svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -s < COMMAND_FILE
        svar --argv-sha256 HEX ARGS ...   (hash the NUL-terminated arguments)
 
 A mixed script starts with: As NAME, plz.
@@ -168,9 +173,11 @@ Annotations: @idem, @pure, @strict, @timeout, @expect, @reject, @verify,
              @in and @serve. Use .again(N) on an @idem step to retry it.
 --in sets the working directory. --again resumes from a previous work directory.
 --plan prints the execution plan. Use - as the file to read a script from stdin.
+--brief (or SVAR_BRIEF=1) prints every step that is not ok in full and shortens
+the ok ones. Output read by later steps stays in the work directory.
 Exit codes: 0 success, 1 failed step, 3 unconfirmed result, 2 invalid script
 or arguments, 4 argument integrity check or internal message catalog failure.
-Environment: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX
+Environment: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX SVAR_BRIEF
              SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE'
 )
 declare -A MSG_JA=(
@@ -276,14 +283,18 @@ declare -A MSG_JA=(
   [rt_reply_skipped]='起こさなかった: %s'
   [rt_reply_served]='起こしておいて、終わりに止めた: %s'
   [rt_empty_run]='何も走らなかった'
+  [rt_reply_literal]='bash の塊の中なので、埋めずにそのまま bash へ渡した（svar は bash の塊の中を埋めない）: %s'
+  [rt_literal_item]='%s（%s 行目）'
+  [rt_line_lost]='行が結果を残さずに終わった'
+  [rt_brief_value]='SVAR_BRIEF「%s」は使えない。0 か 1 を指定してください。'
   [rt_command]='命令'
   [rt_refused]='受け取りが壊れていたので走らせなかった: %s'
   [bad_language]='SVAR_LANG「%s」は使えない。en か ja を指定してください。'
   [catalog_error]='svar: メッセージ %s [%s] が無いか、書式が違います'
-  [help]='svar 0.8.0 — Bash の台本と名前つきの行を走らせる
-使い方: svar [--as 名前] [--in 道] [--again 置き場] [--plan] 記術 [引数…]
-        svar --as 名前 [--len バイト数] [--sha256 指紋] -c 命令
-        svar --as 名前 [--len バイト数] [--sha256 指紋] -s < 命令ファイル
+  [help]='svar 0.9.0 — Bash の台本と名前つきの行を走らせる
+使い方: svar [--as 名前] [--in 道] [--again 置き場] [--plan] [--brief] 記術 [引数…]
+        svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -c 命令
+        svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -s < 命令ファイル
         svar --argv-sha256 指紋 引数…（各引数を NUL で終えて照合）
 
 混ぜた記術の最初の文は As 名前, plz. です。
@@ -299,9 +310,11 @@ declare -A MSG_JA=(
 印: @idem @pure @strict @timeout @expect @reject @verify @in @serve
 @idem の行では .again(回数) で再試行できます。
 --in は作業の場所、--again は前の走りの置き場、--plan は計画の表示です。
+--brief（SVAR_BRIEF=1）は ok でない行を全部そのまま出し、ok の行を短くします。
+後ろの行に読まれた出力は、置き場に残します。
 記術の道を - にすると標準入力から読みます。
 終了: 0 成功、1 行の失敗、3 未確認、2 記術・引数の誤り、4 受け取り・内部の訳表の異常。
-環境変数: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX
+環境変数: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX SVAR_BRIEF
           SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE'
 )
 # END MESSAGE CATALOG
@@ -493,11 +506,37 @@ FLOOR=0 LASTBARE=-1 BTXT='' BTL=0 SARGS=()   # 素の bash の塊: 後ろの行�
 declare -A IDX=()
 NAME=() KIND=() ARG=() RECV=() COND=() AGAIN=() IDEM=() PURE=() TMO=() EXPR=() REJ=() VKIND=() VARG=() DEPS=() WAVE=() SRCL=()
 ARAW=() VRAW=() PIPE=() STRICT=()   # 一字も変えない塊か（本体・@verify）・受け手の出力を標準入力へ渡すか・@strict
+LIT=() READBY=()                     # bash の塊に書かれた、埋まらない {名.欄}（行番号と字）・後ろの行に読まれる行か
 IDEMWHY=() PUREWHY=()                # 許しの印（@idem・@pure）の理由（rye-fences: 理由の無い許しは、外した柵と同じ）
 IN=() BODY=() BRAW=() BLINES=() HASBODY=() EACH=() ISBASH=() BARR=() SVK=() SVA=() SVR=()   # 場所（@in）・write の中身（塊・一字も変えないか・行数・在るか）・一行ごと（|*）
 RE_INTERP="\\{([^${SP}{}.]+)\\.(out|err|state|code|path)\\}"
 RE_ACTOR="^As[${SP}]+(.+),[${SP}]*plz\\.?\$"
 
+# literal_refs 行 字 最初の行番号 — 名乗りのある記術の bash の塊に書かれた {名.欄} のうち、上で付いた名前の物を控える。
+# 塊の中身は一字も変えずに bash へ渡すので、{名.out} は埋まらない。書いた人が走らせる前に知るように、計画と声と返事に出す
+literal_refs() {
+  local i=$1 l k=0 rest nm
+  LIT[i]=''
+  while IFS= read -r l || [[ -n $l ]]; do
+    rest=$l
+    while [[ $rest =~ $RE_INTERP ]]; do
+      nm=${BASH_REMATCH[1]}
+      [[ $nm != _ && -n ${IDX[$nm]+x} ]] && LIT[i]+="$(($3 + k))"$'\t'"${BASH_REMATCH[0]}"$'\n'
+      rest=${rest#*"${BASH_REMATCH[0]}"}
+    done
+    ((k++))
+  done <<<"$2"
+}
+# lit_json 行 変数 — ,"literal":[{"line":N,"ref":"{名.欄}"},…] の形にする（無ければ空）
+lit_json() {
+  local _ln _rf _lo=''
+  if [[ -z ${LIT[$1]:-} ]]; then printf -v "$2" '%s' ''; return 0; fi
+  while IFS=$'\t' read -r _ln _rf; do
+    [[ -n $_ln ]] || continue
+    jset _rf "$_rf"; _lo+="{\"line\":$_ln,\"ref\":$_rf},"
+  done <<<"${LIT[$1]}"
+  printf -v "$2" ',"literal":[%s]' "${_lo%,}"
+}
 refs_of() { # 文字の中の {名.欄} を名前のまま並べる
   local rest=$1; REFS=()
   while [[ $rest =~ $RE_INTERP ]]; do REFS+=("${BASH_REMATCH[1]}"); rest=${rest#*"${BASH_REMATCH[0]}"}; done
@@ -507,7 +546,7 @@ parse_stmt() {
   local i=$N
   NAME[i]='' KIND[i]='' ARG[i]='' RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$LNO
   ARAW[i]=0 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]=''
-  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0
+  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]=''
   local m c
   while [[ ${LINE:POS:1} == '@' ]]; do
     ((POS++)); read_ident m; skip_ws
@@ -663,7 +702,9 @@ flush_bare() {
   [[ -z ${IDX["bash:$l0"]+x} ]] || fail2_msg "$l0" parse_duplicate_name "bash:$l0"
   NAME[i]="bash:$l0" KIND[i]=sh ARG[i]=$body RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$l0
   ARAW[i]=1 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]=''
-  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=1 BARR[i]=$LASTBARE DEPS[i]='' SVK[i]='' SVA[i]='' SVR[i]=0
+  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=1 BARR[i]=$LASTBARE DEPS[i]='' SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]=''
+  # 名乗りの無いファイルは丸ごと一つの塊で、上で付いた名前が無いので、何も控えない
+  literal_refs "$i" "$body" "$l0"
   for ((k = 0; k < i; k++)); do ((WAVE[k] + 1 > w)) && w=$((WAVE[k] + 1)); done
   WAVE[i]=$w IDX["bash:$l0"]=$i
   FLOOR=$((w + 1)) LASTBARE=$i
@@ -1032,7 +1073,13 @@ stop_services() { # 全部の行が終わったら、起こした物を書いた
       printf '{"line":%s,"name":%s,"state":"err","stopped":false,"exited":%s,"note":%s,"out":%s,"err":%s%s}\n' "${SRCL[i]}" "$n" "$died" "$m" "$o" "$e" "$extra"
     else
       put "$i" stopped true
+      if ((SVAR_BRIEF)); then
+        local bo=''
+        [[ $o != '""' ]] && bo+=",\"out\":$o"; [[ $e != '""' ]] && bo+=",\"err\":$e"
+        printf '{"line":%s,"name":%s,"stopped":true%s%s}\n' "${SRCL[i]}" "$n" "$bo" "$extra"
+      else
       printf '{"line":%s,"name":%s,"stopped":true,"out":%s,"err":%s%s}\n' "${SRCL[i]}" "$n" "$o" "$e" "$extra"
+      fi
     fi
   done
 }
@@ -1187,6 +1234,19 @@ exec_line() {
   fi
   put "$i" state "$st"; put "$i" reason "$reason"; put "$i" tries "$tries"
   put "$i" t0 "$t0"; put "$i" t1 "$EPOCHREALTIME"
+  put "$i" done 1
+}
+# line_lost 行 — 起こした行が、結果を残さずに終わった（殺された・内部の失敗）。ok とは言わない
+line_lost() {
+  local i=$1 f
+  check_msg_error
+  msg rt_line_lost
+  for f in out err; do [[ -f $W/$i.$f ]] || : >"$W/$i.$f"; done
+  [[ -f $W/$i.code ]] || put "$i" code ''
+  [[ -f $W/$i.tries ]] || put "$i" tries 0
+  [[ -f $W/$i.t0 ]] || put "$i" t0 "$EPOCHREALTIME"
+  [[ -f $W/$i.name ]] || put "$i" name "${NAME[i]}"
+  put "$i" state err; put "$i" reason "$MSG"; put "$i" t1 "$EPOCHREALTIME"
 }
 effect_of() {
   case ${KIND[$1]} in
@@ -1248,8 +1308,31 @@ allow_of() { # allow_of 行 変数 — 許しの印（@idem・@pure）の理由�
   if [[ -n ${PUREWHY[$1]:-} ]]; then jset _w "${PUREWHY[$1]}"; _a+="\"pure\":$_w,"; fi
   if [[ -n $_a ]]; then printf -v "$2" ',"allow":{%s}' "${_a%,}"; else printf -v "$2" '%s' ''; fi
 }
+# emit_brief 行 — 軽い返り（--brief / SVAR_BRIEF=1）の ok の行。ok でない行は emit が今と同じ形で出す。
+# 後ろの行に読まれた行は、出力を声に載せず、置き場の中のファイルの名だけを返す（全文は置き場に残る）
+emit_brief() {
+  local i=$1 o='' e='' n rs t it lj TRUNC='' extra=''
+  jset n "${NAME[i]}"
+  if ((READBY[i])); then
+    [[ -s $W/$i.out ]] && extra+=",\"out_file\":\"$i.out\""
+  else
+    clip_field o "$i" out; [[ -n $o ]] && { jset o "$o"; extra+=",\"out\":$o"; }
+  fi
+  clip_field e "$i" err; [[ -n $e ]] && { jset e "$e"; extra+=",\"err\":$e"; }
+  rs=$(<"$W/$i.reason"); [[ -n $rs ]] && { jset rs "$rs"; extra+=",\"note\":$rs"; }
+  t=$(<"$W/$i.tries"); ((t > 1)) && extra+=",\"attempts\":$t"
+  [[ -f $W/$i.verified ]] && extra+=",\"verified\":$(<"$W/$i.verified")"
+  [[ -n $TRUNC ]] && extra+=",\"truncated\":{${TRUNC%,}}"
+  if [[ -f $W/$i.items ]]; then it=$(<"$W/$i.items"); it=${it#*'"total":'}; it=${it%%,*}; it=${it%%'}'*}; extra+=",\"items\":$it"; fi
+  [[ -f $W/$i.reused ]] && extra+=",\"reused\":true"
+  [[ -f $W/$i.pid ]] && extra+=",\"serving\":true"
+  [[ -n $ONE_NORM ]] && extra+=",\"normalized\":\"$ONE_NORM\""
+  lit_json "$i" lj; extra+=$lj
+  printf '{"line":%s,"name":%s,"state":"ok"%s}\n' "${SRCL[i]}" "$n" "$extra"
+}
 emit() {
   local i=$1 o e st rs n a ef ex TRUNC='' extra=''
+  if ((SVAR_BRIEF)) && [[ $(<"$W/$i.state") == ok ]]; then emit_brief "$i"; return; fi
   clip_field o "$i" out; clip_field e "$i" err
   jset o "$o"; jset e "$e"; jset n "${NAME[i]}"; jset a "$ACTOR"
   st=$(<"$W/$i.state"); rs=$(<"$W/$i.reason"); effect_of "$i" ef; jset ef "$ef"
@@ -1264,6 +1347,7 @@ emit() {
   if [[ -f $W/$i.cwd ]]; then local cw; jset cw "$(<"$W/$i.cwd")"; extra+=",\"cwd\":$cw"; fi
   [[ -n $ONE_NORM ]] && extra+=",\"normalized\":\"$ONE_NORM\""
   local al; allow_of "$i" al; extra+=$al
+  lit_json "$i" al; extra+=$al
   printf '{"line":%s,"name":%s,"state":"%s","code":%s,"out":%s,"err":%s,"attempts":%s,"actor":%s,"effect":%s,"wave":%s,"started":%s,"ended":%s%s}\n' \
     "${SRCL[i]}" "$n" "$st" "$code" "$o" "$e" "$(<"$W/$i.tries")" "$a" "$ef" "${WAVE[i]}" \
     "$(<"$W/$i.t0")" "$(<"$W/$i.t1")" "$extra"
@@ -1283,31 +1367,83 @@ do_plan() {
     ((ISBASH[i])) && sj+=",\"bash\":true"
     [[ -n ${SVK[i]} ]] && sj+=",\"serve\":true"
     local al; allow_of "$i" al; sj+=$al
+    lit_json "$i" al; sj+=$al
     ((i)) && printf ','
     printf '{"line":%s,"name":%s,"call":"%s","wave":%s,"waits":[%s],"effect":%s%s}' "${SRCL[i]}" "$n" "${KIND[i]}" "${WAVE[i]}" "${ws%,}" "$ef" "$sj"
   done
   printf ']}}\n'
 }
 
+# ready_line 行 — 待つ相手が全部終わったか（塊は上の全部、塊の後ろの行はその塊も）。do_run の DONE と DP を読む
+ready_line() {
+  local i=$1 d
+  for d in ${DEPS[i]}; do ((DONE[d])) || return 1; done
+  if ((ISBASH[i])); then ((DP >= i)) || return 1
+  elif ((BARR[i] >= 0)); then ((DONE[BARR[i]])) || return 1
+  fi
+  return 0
+}
 do_run() {
   W=$(mktemp -d "${TMPDIR:-/tmp}/svar.XXXXXX") || fail2_msg 0 rt_run_temp
   [[ -n $AGAIN_FROM ]] && load_prev
   # svar が途中で終わる時も、起こした物を残さない
   trap stop_left EXIT
   trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
-  local maxw=0 w i running
-  for ((i = 0; i < N; i++)); do ((WAVE[i] > maxw)) && maxw=${WAVE[i]}; done
-  for ((w = 0; w <= maxw; w++)); do
-    running=0
-    for ((i = 0; i < N; i++)); do
-      ((WAVE[i] == w)) || continue
-      exec_line "$i" &
-      ((++running >= SVAR_PAR)) && { wait -n; ((running--)); }
-    done
-    wait
-    check_msg_error
-    for ((i = 0; i < N; i++)); do ((WAVE[i] == w)) && emit "$i"; done
+  # 行は、待つ相手（受け手・読んだ行・@verify と @serve の中で読んだ行）が全部終わり、同時に走る本数が
+  # SVAR_PAR に満たなければ、すぐ始まる。関係の無い行は待たない（波の壁を置かない）。
+  # bash の塊は上の全部を待ち、塊の後ろの行はその塊を待つ（書いた順を守る）。
+  # 声は前と同じ順（波の順、同じ波の中は書いた順）で、その波の行が全部終わった所で出す
+  local maxw=0 w i d running=0 nextw=0 low=0 fin=0 got DP=0
+  local -a WL=() STARTED=() DONE=() PIDOF=()
+  for ((i = 0; i < N; i++)); do STARTED[i]=0 DONE[i]=0 READBY[i]=0; done
+  for ((i = 0; i < N; i++)); do
+    ((WAVE[i] > maxw)) && maxw=${WAVE[i]}
+    WL[WAVE[i]]+="$i "
+    for d in ${DEPS[i]}; do READBY[d]=1; done
   done
+  while ((fin < N)); do
+    for ((i = low; i < N && running < SVAR_PAR; i++)); do
+      ((STARTED[i])) && continue
+      ready_line "$i" || continue
+      exec_line "$i" &
+      PIDOF[i]=$! STARTED[i]=1; ((running++))
+    done
+    while ((low < N && STARTED[low])); do ((low++)); done
+    if ((running == 0)); then
+      # 起こせる行が無いのに残りがある（起きないはず）。残りを ok と言わない
+      for ((i = 0; i < N; i++)); do ((DONE[i])) || { line_lost "$i"; DONE[i]=1; ((fin++)); }; done
+    else
+      got=0
+      while :; do
+        for ((i = DP; i < N; i++)); do
+          ((STARTED[i] && !DONE[i])) || continue
+          [[ -f $W/$i.done ]] && { DONE[i]=1; ((running--, fin++, got++)); }
+        done
+        ((got)) && break
+        wait -n 2>/dev/null
+        for ((i = DP; i < N; i++)); do
+          ((STARTED[i] && !DONE[i])) || continue
+          [[ -f $W/$i.done ]] && { DONE[i]=1; ((running--, fin++, got++)); continue; }
+          # 終わった印が無いまま居なくなった行は、結果を残さずに終わった。印を見てから生死を見るまでの間に
+          # 印を書いて終わった行もあるので、居なくなったと分かった後で印をもう一度見る（印は終わる前に書く）
+          kill -0 "${PIDOF[i]}" 2>/dev/null && continue
+          [[ -f $W/$i.done ]] || line_lost "$i"
+          DONE[i]=1; ((running--, fin++, got++))
+        done
+        ((got)) && break
+      done
+    fi
+    while ((DP < N && DONE[DP])); do ((DP++)); done
+    check_msg_error
+    while ((nextw <= maxw)); do
+      for i in ${WL[nextw]-}; do ((DONE[i])) || break 2; done
+      for i in ${WL[nextw]-}; do emit "$i"; done
+      ((nextw++))
+    done
+  done
+  wait
+  check_msg_error
+  for ((w = nextw; w <= maxw; w++)); do for i in ${WL[w]-}; do emit "$i"; done; done
   stop_services
   check_msg_error
   # 返事: 言ってよい事を状態ごとに分ける。前の走りの結果を使った行は、今回の観測と混ぜない
@@ -1333,6 +1469,12 @@ do_run() {
   ((${#failed[@]})) && { join txt "${failed[@]}"; msg rt_reply_failed "$txt"; lines+=("$MSG"); }
   ((${#skipped[@]})) && { join txt "${skipped[@]}"; msg rt_reply_skipped "$txt"; lines+=("$MSG"); }
   ((${#served[@]})) && { join txt "${served[@]}"; msg rt_reply_served "$txt"; lines+=("$MSG"); }
+  local lits=() ln rf
+  for ((i = 0; i < N; i++)); do
+    [[ -n ${LIT[i]:-} ]] || continue
+    while IFS=$'\t' read -r ln rf; do [[ -n $ln ]] && { msg rt_literal_item "$rf" "$ln"; lits+=("$MSG"); }; done <<<"${LIT[i]}"
+  done
+  ((${#lits[@]})) && { join txt "${lits[@]}"; msg rt_reply_literal "$txt"; lines+=("$MSG"); }
   local IFS=$'\n'; txt="${lines[*]}"; unset IFS
   [[ -z $txt ]] && { msg rt_empty_run; txt=$MSG; }
   local state=ok rc=0
@@ -1342,8 +1484,13 @@ do_run() {
   local cj aj=''; jset cj "${SVAR_IN:-$PWD}"
   ((${#SARGS[@]})) && aj+=",\"args\":${#SARGS[@]}"
   if [[ -n $AGAIN_FROM ]]; then local gj; jset gj "$AGAIN_FROM"; aj+=",\"again\":$gj"; fi
+  if ((SVAR_BRIEF)); then
+    local bj=''; [[ -n $AGAIN_FROM ]] && bj=",\"again\":$gj"
+    printf '{"reply":{"text":%s},"summary":{"state":"%s","work":%s%s}}\n' "$txt" "$state" "$wj" "$bj"
+  else
   printf '{"reply":{"text":%s},"summary":{"state":"%s","actor":%s,"shebang":%s,"impl":"bash %s","work":%s,"cwd":%s%s,"lines":{%s},"observed":"%s"}}\n' \
     "$txt" "$state" "$a" "$s" "$BASH_VERSION" "$wj" "$cj" "$aj" "${lj%,}" "$obs"
+  fi
   exit "$rc"
 }
 
@@ -1372,6 +1519,7 @@ one_line() {
       --reject) REJ[0]=${2-}; shift 2 ;;
       --timeout) TMO[0]=${2-}; shift 2 ;;
       --wsl) kind=wsl; shift ;;
+      --brief) SVAR_BRIEF=1; shift ;;
       --in) SVAR_IN=${2-}; shift 2 ;;
       -s) from_stdin=1; shift ;;
       -c) cmd=${2-}; have=1; shift 2; break ;;
@@ -1418,7 +1566,7 @@ one_line() {
   empty_cmd "$kind" "$cmd" && fail2_msg 0 rt_empty_command
   msg rt_command
   N=1 RAW=1 NAME[0]=$MSG KIND[0]=$kind ARG[0]=$cmd RECV[0]=-1 COND[0]=0 AGAIN[0]=0 IDEM[0]=0 PURE[0]=0
-  ARAW[0]=0 VRAW[0]=0 PIPE[0]=0 STRICT[0]=0 IDEMWHY[0]='' PUREWHY[0]=''
+  ARAW[0]=0 VRAW[0]=0 PIPE[0]=0 STRICT[0]=0 IDEMWHY[0]='' PUREWHY[0]='' LIT[0]=''
   IN[0]='' BODY[0]='' BRAW[0]=0 BLINES[0]=0 HASBODY[0]=0 EACH[0]=0 ISBASH[0]=0 BARR[0]=-1 SVK[0]='' SVA[0]='' SVR[0]=0
   EXPR[0]=${EXPR[0]:-} REJ[0]=${REJ[0]:-} TMO[0]=${TMO[0]:-} VKIND[0]='' VARG[0]='' DEPS[0]='' WAVE[0]=0 SRCL[0]=0
   IDX[${NAME[0]}]=0
@@ -1462,6 +1610,7 @@ main() {
         one_line "$@" ;;
       --argv-sha256) RECV_JSON="{\"args\":$#}"; refuse rt_argv_misplaced ;;
       --plan) want_plan=1; ((n++)) ;;
+      --brief) SVAR_BRIEF=1; ((n++)) ;;
       --as|--again|--in)
         ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
         ((n++))
@@ -1480,6 +1629,9 @@ main() {
   if ((want_plan)); then do_plan; exit 0; fi
   do_run
 }
+if [[ $SVAR_BRIEF != 0 && $SVAR_BRIEF != 1 ]]; then
+  msg rt_brief_value "$SVAR_BRIEF"; fail2 0 "$MSG"
+fi
 if [[ -v SVAR_LANG && $SVAR_LANG != en && $SVAR_LANG != ja ]]; then
   msg bad_language "$SVAR_LANG"; fail2 0 "$MSG"
 fi

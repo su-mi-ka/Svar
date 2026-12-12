@@ -18,7 +18,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.8.0 (`bin/svar`).
+This document specifies Svar 0.9.0 (`bin/svar`).
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ## Contents
@@ -42,6 +42,7 @@ This document specifies Svar 0.8.0 (`bin/svar`).
 ```
 bin/svar examples/superset.svar               # run
 bin/svar --plan examples/superset.svar        # do not run: show waves, waits and effects
+bin/svar --brief examples/superset.svar       # run, and print a short reply (5.4)
 bin/svar --as me build.sh arg1 arg2           # any bash script, unchanged
 bin/svar --as me -s < command.sh              # one command, in place of bash -c (section 7)
 bin/svar --again /tmp/svar.XXXXXX script.svar # continue an earlier run (section 4.8)
@@ -201,6 +202,7 @@ replaced when the line runs.
 - `{_....}` is the receiver in a call, and the line itself inside `@verify(...)` and `@serve(...)`.
 - A value is inserted as it is, without quoting. Quote it yourself (`"{name.out}"`), or use `{name.path}`, a pipe or `|*`.
 - Bash chunks and the one-command form (section 7) are not interpolated.
+- In a script with an actor line, a `{name.out}`, `{name.err}`, `{name.state}`, `{name.code}` or `{name.path}` written in a bash chunk, for a name defined above, is reported before you have to guess: `--plan` and the chunk's voice carry `literal` (line and text), and the reply has one line about it. The chunk still runs unchanged, with the same state and exit status. To use the value, read it from a named line (`sh("...{name.out}...")`) or through `{name.path}`.
 
 ### 3.5 Marks
 
@@ -235,9 +237,9 @@ a file that cannot be read.
 ### 4.1 Waves
 
 - A line waits for its receiver, for every line it reads with `{name...}`, and for the lines read inside its `@verify` and `@serve`. Around a bash chunk, see section 2.
-- A line with nothing to wait for is in wave 0. Otherwise its wave is one more than the highest wave it waits for.
-- The lines of a wave start together, at most `SVAR_PAR` (16) at a time. The next wave starts when the wave has finished.
-- After each wave, Svar prints the voice (5.1) of its lines in file order.
+- A line with nothing to wait for is in wave 0. Otherwise its wave is one more than the highest wave it waits for. The wave orders the voices; it is not a barrier.
+- A line starts as soon as everything it waits for has finished and fewer than `SVAR_PAR` (16) lines are running. It does not wait for unrelated lines, nor for the rest of the previous wave.
+- Voices (5.1) are printed wave by wave, in file order within a wave, once every line of that wave has finished.
 
 ### 4.2 States
 
@@ -363,6 +365,7 @@ Standard output carries one JSON object per line.
 | `serving`, `stopped` | A served line while it runs, and when it was stopped |
 | `reused` | Under `--again`: the result comes from the earlier run |
 | `truncated`, `invalid_utf8`, `normalized` | What Svar did to the displayed text (4.9, 4.10) |
+| `literal` | A bash chunk only: `{name....}` references that Svar passed to bash unchanged (3.4), each with its line |
 
 ### 5.2 The reply
 
@@ -378,7 +381,18 @@ any is `unknown`, else `ok`), `actor`, `shebang`, `impl` (the bash that ran Svar
 ### 5.3 The plan
 
 `--plan` runs nothing and prints `{"plan":{"actor":...,"lines":[...]}}`: for each line its number, name, call, wave,
-the lines it waits for and its effect, plus `"bash":true` for a chunk, `"each":"receiver"` for `|*` and `"serve":true`.
+the lines it waits for and its effect, plus `"bash":true` for a chunk, `"each":"receiver"` for `|*`, `"serve":true`,
+and `literal` (3.4).
+
+### 5.4 Brief replies: `--brief`
+
+`--brief` (or `SVAR_BRIEF=1`) shortens what an agent has to read. States, exit status and files are the same.
+
+- A line that is not `ok` is printed exactly as in 5.1.
+- An `ok` line has `line`, `name`, `state`, and `out` and `err` when they are not empty. `note`, `verified`, `truncated`, `items` (the total), `attempts` (above 1), `reused`, `serving`, `normalized` and `literal` appear when they apply.
+- When a later line reads an `ok` line (as receiver, pipe, `{name....}`, or inside `@verify` and `@serve`), its output is not printed. `out_file` names the file in the work directory that holds it.
+- A stopped service has `line`, `name`, `stopped`, and `out` and `err` when they are not empty.
+- The summary has `state` and `work` (and `again` under `--again`).
 
 ## 6. Exit codes
 
@@ -434,6 +448,7 @@ A command without @verify can be ok on exit 0. This does not independently prove
 | `SVAR_MAX` | 4000 | Characters shown per field before clipping |
 | `SVAR_EACH_MAX` | 256 | Most items one `\|*` line may run |
 | `SVAR_SERVE_WAIT` | 30 | Seconds to wait for a `@serve` check |
+| `SVAR_BRIEF` | 0 | `1` prints the brief reply (5.4), like `--brief` |
 | `SVAR_WSL_DISTRO` | (none) | Distribution for `wsl` (`wsl.exe -d`) |
 | `SVAR_PYTHON`, `SVAR_NODE` | (none) | Path of the interpreter for `py` and `node` |
 | `TMPDIR` | `/tmp` | Where the work directory is created |
@@ -459,7 +474,7 @@ Inside a `|*` item: `SVAR_ITEM`, `SVAR_INDEX`.
 | Splices data into a command line | Blocks, `{name.path}`, pipes, `SVAR_ITEM` |
 | Says a file was written | `write` reads it back and compares the sha256 |
 | Leaves a server running | `@serve` stops what it started, also when Svar exits early |
-| Runs unrelated steps one by one | Waves, `\|*` |
+| Runs unrelated steps one by one | A line starts when what it waits for is done; `\|*` |
 | Runs everything again after one failure | `--again` |
 | Forgets who ran what, and where | No actor, no run. `actor`, `cwd` and `observed` are in the record |
 | Trips over CR LF or a non-ASCII path on another machine | One interpreter; CR LF handled the same way everywhere; paths converted for the reader |
@@ -515,6 +530,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.6.0 | Fingerprint of the whole argument list (`--argv-sha256`); native parents must send it |
 | 0.7.0 | `py`, `node`, blocks, pipes, `@strict`, reasons for `@idem` and `@pure`, empty commands refused |
 | 0.8.0 | A superset of bash (chunks, script arguments, files without an actor line). `--in`, `@in`, `write`, `{name.path}`, `--again`, `\|*`, `@serve`, head-and-tail clipping by code point, CR LF only, `SVAR_LANG`. The Python implementation is gone |
+| 0.9.0 | No wave barrier: a line starts when what it waits for has finished. `--brief` / `SVAR_BRIEF`. `literal` for `{name....}` left in bash chunks. Fences for many shells calling at once |
 
 ## License
 

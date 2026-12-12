@@ -925,6 +925,127 @@ if [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]]; then
   fi
 fi
 
+# --- 複数の殻から同時に打つ（2026-12-13 加速の指示書 2.0）。返事と置き場が混ざらない ---
+mkdir -p "$T/par"
+PIDS=()
+for ((k = 1; k <= 24; k++)); do
+  bash "$SVAR" --as t -c "echo run-$k; sleep 0.2; echo done-$k" >"$T/par/out.$k" 2>"$T/par/err.$k" & PIDS[k]=$!
+done
+par_ok=1; declare -A WORKS=()
+for ((k = 1; k <= 24; k++)); do
+  wait "${PIDS[k]}" || par_ok=0
+  OUT=$(<"$T/par/out.$k"); [[ -s $T/par/err.$k ]] && par_ok=0
+  field 命令 '"state":"ok"' && field 命令 "\"out\":\"run-$k\\ndone-$k\"" || par_ok=0
+  r=${OUT//run-/}; d=${OUT//done-/}; (((${#OUT} - ${#r}) == 4 && (${#OUT} - ${#d}) == 5)) || par_ok=0
+  w=${OUT##*\"work\":\"}; w=${w%%\"*}; [[ -d $w ]] && WORKS[$w]=1
+done
+ok multi_shell_one_line '((par_ok && ${#WORKS[@]} == 24))'
+# 8 本の殻が同時に同じファイルへ write。残るのは一人分で、その書き手は ok。err の殻の中身は残らない
+mkdir -p "$T/wr"
+writer_line() { local _k _s=''; for ((_k = 0; _k < 400; _k++)); do _s+="writer-$1"; done; printf '%s' "$_s"; }
+for ((k = 1; k <= 8; k++)); do
+  printf 'As w%s, plz.\n共有 = write("shared.txt") <<END\n%s\nEND\n' "$k" "$(writer_line "$k")" >"$T/wr/w$k.svar"
+done
+PIDS=()
+for ((k = 1; k <= 8; k++)); do bash "$SVAR" --in "$T/wr" "$T/wr/w$k.svar" >"$T/wr/o.$k" 2>&1 & PIDS[k]=$!; done
+wr_ok=1 owner=0 nok=0
+for ((k = 1; k <= 8; k++)); do
+  wait "${PIDS[k]}"; rc=$?
+  OUT=$(<"$T/wr/o.$k")
+  if field 共有 '"state":"ok"'; then ((rc == 0)) || wr_ok=0; ((nok++))
+  elif field 共有 '"state":"err"'; then ((rc == 1)) || wr_ok=0
+  else wr_ok=0; fi
+done
+shared=$(<"$T/wr/shared.txt")
+for ((k = 1; k <= 8; k++)); do [[ $shared == "$(writer_line "$k")" ]] && owner=$k; done
+if ((owner)); then OUT=$(<"$T/wr/o.$owner"); field 共有 '"state":"ok"' || wr_ok=0; else wr_ok=0; fi
+ok multi_shell_same_write '((wr_ok && owner && nok >= 1))'
+
+# --- 軽い返り（--brief / SVAR_BRIEF=1）。ok でない行は今と同じだけ見え、全文の在りかは必ず返る ---
+bytes() { printf '%s\n' "$OUT" | wc -c; }
+OUT=$(SVAR_LANG=en bash "$SVAR" --brief --as t -c 'echo hi'); RC=$?
+ok brief_one_line '((RC == 0 && $(bytes) <= 200)) && [[ $OUT == *"\"out\":\"hi\""* && $OUT == *"\"work\":"* ]]'
+printf 'As t, plz.\n声 = read("README.ja.md")\n行数 = 声 | sh("wc -l")\n' >"$T/brief_pipe.svar"
+OUT=$(SVAR_LANG=en bash "$SVAR" --brief --in "$HERE" "$T/brief_pipe.svar"); RC=$?
+held=$(line_of 声); w=${OUT##*\"work\":\"}; w=${w%%\"*}; f=${held##*\"out_file\":\"}; f=${f%%\"*}
+ok brief_pipe '((RC == 0 && $(bytes) <= 500)) && [[ $held != *"\"out\":"* ]] && cmp -s "$w/$f" "$HERE/README.ja.md" && field 行数 "\"out\":\"$(wc -l <"$HERE/README.ja.md")\""'
+mkdir -p "$T/exs_brief"
+OUT=$(SVAR_LANG=en bash "$SVAR" --brief --in "$T/exs_brief" "$HERE/examples/superset.svar"); RC=$?
+ok brief_superset '((RC == 0 && $(bytes) <= 1000)) && field sizes "alpha has 5 letters" && field page "\"verified\":true" && has "\"name\":\"ticker\",\"stopped\":true"'
+cat >"$T/brief_bad.svar" <<'E'
+As t, plz.
+元 = sh("echo 読まれる")
+落ち = 元.sh("echo before-fail; echo oops >&2; exit 9")
+@verify(sh("false")) 送り = sh("true")
+飛ばし = 落ち?.sh("echo never")
+長い = sh("printf ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+E
+strip_times() { line_of "$1" | sed -E 's/"started":[0-9.]+,"ended":[0-9.]+/T/'; }
+OUT=$(SVAR_MAX=20 bash "$SVAR" "$T/brief_bad.svar"); RC_FULL=$?
+F1=$(strip_times 落ち); F2=$(strip_times 送り); F3=$(strip_times 飛ばし)
+OUT=$(SVAR_MAX=20 SVAR_BRIEF=1 bash "$SVAR" "$T/brief_bad.svar"); RC=$?
+B1=$(strip_times 落ち); B2=$(strip_times 送り); B3=$(strip_times 飛ばし)
+ok brief_not_ok_unchanged '((RC == RC_FULL && RC == 1)) && [[ -n $F1 && $F1 == "$B1" && $F2 == "$B2" && $F3 == "$B3" ]] && [[ $B1 == *"\"code\":9"* && $B1 == *"before-fail"* && $B1 == *"oops"* && $B1 == *"\"note\":"* ]]'
+w=${OUT##*\"work\":\"}; w=${w%%\"*}; held=$(line_of 元); f=${held##*\"out_file\":\"}; f=${f%%\"*}
+ok brief_held_and_full '[[ $held != *"\"out\":"* && $(<"$w/$f") == 読まれる ]] && field 長い "\"full\":" && field 長い "…" && has "\"state\":\"err\",\"work\":"'
+OUT=$(SVAR_BRIEF=2 bash "$SVAR" --as t -c 'echo hi' 2>&1); RC=$?
+ok brief_bad_value '((RC == 2)) && has SVAR_BRIEF'
+
+# --- 波の壁を外す（2.2）。待つ相手が終われば、関係の無い行を待たずに始まる。塊の前後の順は守る ---
+cat >"$T/wave.svar" <<'E'
+As t, plz.
+遅い = sh("sleep 2; echo slow")
+速い = sh("echo fast")
+次 = 速い.sh("echo next")
+その次 = 次.sh("echo after")
+E
+OUT=$(bash "$SVAR" "$T/wave.svar"); RC=$?
+t_of() { local v; v=$(line_of "$1"); v=${v##*\"$2\":}; v=${v%%,*}; printf '%s' "${v%%\}*}"; }
+ok wave_no_wall '((RC == 0)) && awk -v a="$(t_of 速い ended)" -v b="$(t_of 次 started)" -v c="$(t_of 遅い ended)" "BEGIN{exit !(b - a <= 0.5 && b < c)}" && field 次 "\"wave\":1"'
+cat >"$T/chain.svar" <<'E'
+As t, plz.
+遅い = sh("sleep 2; echo slow")
+一 = sh("sleep 0.6; echo 1")
+二 = 一.sh("sleep 0.6; echo 2")
+三 = 二.sh("sleep 0.6; echo 3")
+E
+OUT=$(bash "$SVAR" "$T/chain.svar"); RC=$?
+ok chain_no_wall '((RC == 0)) && awk -v s="$(t_of 遅い started)" -v e="$(t_of 三 ended)" "BEGIN{exit !(e - s < 2.6)}" && field 三 "\"out\":\"3\""'
+mkdir -p "$T/order"
+cat >"$T/order/before.svar" <<'E'
+As t, plz.
+遅 = sh("sleep 0.5; echo late > late.txt")
+cat late.txt
+E
+OUT=$(bash "$SVAR" --in "$T/order" "$T/order/before.svar"); RC=$?
+ok chunk_waits_above '((RC == 0)) && field bash:3 "\"out\":\"late\""'
+cat >"$T/order/after.svar" <<'E'
+As t, plz.
+sleep 0.5; echo made > made.txt
+後 = sh("cat made.txt")
+E
+OUT=$(bash "$SVAR" --in "$T/order" "$T/order/after.svar"); RC=$?
+ok line_waits_chunk '((RC == 0)) && field 後 "\"out\":\"made\""'
+
+# --- 走らせる前に分かる誤り（2.3）。bash の塊の {名.欄} は埋まらない。そのことを計画と声と返事に出す ---
+printf 'As t, plz.\nv = sh("echo 42")\necho "value is {v.out}"\n' >"$T/ref.svar"
+OUT=$(bash "$SVAR" "$T/ref.svar"); RC=$?
+ok literal_ref_run '((RC == 0)) && field bash:3 "\"out\":\"value is {v.out}\"" && field bash:3 "\"literal\":[{\"line\":3,\"ref\":\"{v.out}\"}]" && has "{v.out}（3 行目）"'
+OUT=$(SVAR_LANG=en bash "$SVAR" --plan "$T/ref.svar"); RC=$?
+ok literal_ref_plan '((RC == 0)) && has "\"literal\":[{\"line\":3,\"ref\":\"{v.out}\"}]"'
+OUT=$(SVAR_LANG=en SVAR_BRIEF=1 bash "$SVAR" "$T/ref.svar"); RC=$?
+ok literal_ref_brief '((RC == 0)) && has "{v.out} (line 3)" && field bash:3 "\"literal\":"'
+printf 'As t, plz.\nv = sh("echo 42")\n\necho one\necho "{v.state} {_.out} {w.out}"\n' >"$T/ref2.svar"
+OUT=$(bash "$SVAR" "$T/ref2.svar"); RC=$?
+ok literal_ref_lineno '((RC == 0)) && field bash:4 "\"literal\":[{\"line\":5,\"ref\":\"{v.state}\"}]" && field bash:4 "\"out\":\"one\\n{v.state} {_.out} {w.out}\""'
+printf 'As t, plz.\nv = sh("echo 42")\necho "value is {w.out}"\n' >"$T/ref3.svar"
+OUT=$(bash "$SVAR" "$T/ref3.svar"); RC=$?
+ok literal_ref_unknown_name '((RC == 0)) && ! has literal && ! has "埋めずに"'
+printf 'echo "{v.out}"\n' >"$T/ref4.sh"
+OUT=$(bash "$SVAR" --as t "$T/ref4.sh"); RC=$?
+OUT2=$(bash "$SVAR" --as t -c 'echo "{v.out}"'); RC2=$?
+ok literal_ref_pure_and_c '((RC == 0 && RC2 == 0)) && ! has literal && [[ $OUT2 != *literal* ]]'
+
 printf '\n%s 通過 / %s 失敗 / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"
