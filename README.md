@@ -18,7 +18,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.9.0 (`bin/svar`).
+This document specifies Svar 0.10.0 (`bin/svar`).
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ## Contents
@@ -386,13 +386,30 @@ and `literal` (3.4).
 
 ### 5.4 Brief replies: `--brief`
 
-`--brief` (or `SVAR_BRIEF=1`) shortens what an agent has to read. States, exit status and files are the same.
+`--brief` (or `SVAR_BRIEF=1`) leaves out what repeats the defaults. States, exit status and files are the same,
+and the default reply does not change. It follows two rules.
 
-- A line that is not `ok` is printed exactly as in 5.1.
-- An `ok` line has `line`, `name`, `state`, and `out` and `err` when they are not empty. `note`, `verified`, `truncated`, `items` (the total), `attempts` (above 1), `reused`, `serving`, `normalized` and `literal` appear when they apply.
-- When a later line reads an `ok` line (as receiver, pipe, `{name....}`, or inside `@verify` and `@serve`), its output is not printed. `out_file` names the file in the work directory that holds it.
-- A stopped service has `line`, `name`, `stopped`, and `out` and `err` when they are not empty.
-- The summary has `state` and `work` (and `again` under `--again`).
+Rule 1: do not print a field that says what the defaults already say.
+
+- A line that is not `ok` (`err`, `unknown`, `skipped`) is the line of 5.1 without `actor`, `effect`, `wave`, `started`,
+  `ended` and `allow`. Nothing else changes, character for character.
+- An `ok` line has `name`, `state`, and `out` and `err` when they are not empty. `note`, `verified`, `truncated`,
+  `reused`, `serving`, `normalized` and `literal` appear when they apply. `wrote` is the byte count only. `items` is the
+  total when every item was `ok` (otherwise the whole object). `attempts` appears from 2. `cwd` appears only when it
+  differs from where the run started.
+- A stopped service has `name`, `stopped`, and `out` and `err` when they are not empty.
+- The summary has `state`, `actor` and `work` (and `again` under `--again`).
+
+Rule 2: do not print output that was only handed on.
+
+- An `ok` line whose output a later line read — through a pipe (`|`, `?|`, `|*`, `?|*`) or `{name.out}` / `{name.path}`
+  (including `{_.out}` / `{_.path}` of a receiver) — does not print `out` when every line that read it ended `ok`.
+  `out_path` gives the file with the whole output (the same file as `{name.path}`).
+- If any line that read it is not `ok`, `out` is printed, so the reason for the failure can be read at once.
+- Order alone (`.` and `?.`) and `{name.state}`, `{name.code}`, `{name.err}` do not count as reading. `{_....}` inside
+  `@verify` and `@serve` is the line itself and does not count.
+- So that rule 2 can see how the readers ended, a brief reply prints a wave once the lines that read it have also
+  finished. The order of lines is the same as in the default reply.
 
 ## 6. Exit codes
 
@@ -531,6 +548,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.7.0 | `py`, `node`, blocks, pipes, `@strict`, reasons for `@idem` and `@pure`, empty commands refused |
 | 0.8.0 | A superset of bash (chunks, script arguments, files without an actor line). `--in`, `@in`, `write`, `{name.path}`, `--again`, `\|*`, `@serve`, head-and-tail clipping by code point, CR LF only, `SVAR_LANG`. The Python implementation is gone |
 | 0.9.0 | No wave barrier: a line starts when what it waits for has finished. `--brief` / `SVAR_BRIEF`. `literal` for `{name....}` left in bash chunks. Fences for many shells calling at once |
+| 0.10.0 | `--brief` follows two rules: fields that repeat the defaults are left out (also from lines that are not `ok`), and output is hidden only when every line that read it ended `ok`. `out_file` became `out_path`, the whole path |
 
 ## License
 

@@ -77,6 +77,16 @@ declare -A WHY=(
   [after_chunk_early]='塊の後ろの行を、塊が終わる前に始める'
   [brief_all]='軽い返りで、ok でない行まで短くする'
   [brief_hide_out]='軽い返りで、読まれていない行の出力まで隠す'
+  [brief_hide_failed]='軽い返りで、渡した先が落ちても出力を隠す'
+  [brief_order_counts]='軽い返りで、順番だけの . を出力を読んだと数える'
+  [brief_state_counts]='軽い返りで、{名.state} だけの行も出力を読んだと数える'
+  [brief_emit_early]='軽い返りで、読む行が終わる前に声を出す（読んだ行の成否を見ずに決める）'
+  [brief_keep_allow]='軽い返りの ok でない行に allow を残す'
+  [brief_full_not_ok]='軽い返りの ok でない行を既定のまま出す（六つの欄を外さない）'
+  [brief_no_actor]='軽い返りの返事から名乗りを外す'
+  [brief_items_full]='軽い返りで、全部 ok の項目の内訳まで出す'
+  [brief_wrote_full]='軽い返りで、書いた指紋まで出す'
+  [brief_cwd_always]='軽い返りで、走りの場所と同じ場所も出す'
   [brief_no_work]='軽い返りで、置き場の道を返さない'
   [brief_no_full]='軽い返りで、切った出力の全文の道を返さない'
   [literal_off]='bash の塊の {名.欄} を知らせない'
@@ -165,9 +175,19 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     chunk_early) swap "$f" '  if ((ISBASH[i])); then ((DP >= i)) || return 1' '  if ((ISBASH[i])); then :' ;;
     after_chunk_early) swap "$f" '  elif ((BARR[i] >= 0)); then ((DONE[BARR[i]])) || return 1' '  elif ((BARR[i] >= 0)); then :' ;;
     brief_all) swap "$f" 'if ((SVAR_BRIEF)) && [[ $(<"$W/$i.state") == ok ]]; then emit_brief' 'if ((SVAR_BRIEF)); then emit_brief' ;;
-    brief_hide_out) swap "$f" '  if ((READBY[i])); then' '  if true; then' ;;
-    brief_no_work) swap "$f" '"summary":{"state":"%s","work":%s%s}}' '"summary":{"state":"%s"%.0s%s}}' ;;
-    brief_no_full) swap "$f" $'  [[ -n $TRUNC ]] && extra+=",\\"truncated\\":{${TRUNC%,}}"\n  if [[ -f $W/$i.items ]]; then it=' $'  :\n  if [[ -f $W/$i.items ]]; then it=' ;;
+    brief_hide_out) swap "$f" '  if [[ -n ${READERS[i]-} ]]; then' '  if true; then' ;;
+    brief_hide_failed) swap "$f" '|| { hide=0; break; }; done' '|| :; done' ;;
+    brief_order_counts) swap "$f" '((RECV[i] >= 0 && (PIPE[i] || EACH[i]))) && reads+=' '((RECV[i] >= 0)) && reads+=' ;;
+    brief_state_counts) swap_all "$f" '[[ ${REFF[k]} == out || ${REFF[k]} == path ]] && reads+=("${IDX[$r]}")' 'reads+=("${IDX[$r]}")' ;;
+    brief_emit_early) swap "$f" 'if ((SVAR_BRIEF)); then for i in ${WL[nextw]-}; do for d in ${READERS[i]-}; do ((DONE[d])) || break 3; done; done; fi' ':' ;;
+    brief_keep_allow) swap "$f" 'allow_of "$i" al; ((SVAR_BRIEF)) || extra+=$al' 'allow_of "$i" al; extra+=$al' ;;
+    brief_full_not_ok) swap "$f" $'  if ((SVAR_BRIEF)); then\n    # 軽い返りの ok でない行' $'  if false; then\n    # 軽い返りの ok でない行' ;;
+    brief_no_actor) swap "$f" '"summary":{"state":"%s","actor":%s,"work":%s%s}}' '"summary":{"state":"%s"%.0s,"work":%s%s}}' ;;
+    brief_items_full) swap "$f" 'if ((okn == tot)); then extra+=' 'if false; then extra+=' ;;
+    brief_wrote_full) swap "$f" "wb=\${wb#*'\"bytes\":'}; wb=\${wb%%[,\\}]*}; " '' ;;
+    brief_cwd_always) swap "$f" '[[ -f $W/$i.cwd && $(<"$W/$i.cwd") != "${SVAR_IN:-$PWD}" ]]' '[[ -f $W/$i.cwd ]]' ;;
+    brief_no_work) swap "$f" '"summary":{"state":"%s","actor":%s,"work":%s%s}}' '"summary":{"state":"%s","actor":%s%.0s%s}}' ;;
+    brief_no_full) swap "$f" $'  [[ -n $TRUNC ]] && extra+=",\\"truncated\\":{${TRUNC%,}}"\n  if [[ -f $W/$i.wrote ]]; then wb=' $'  :\n  if [[ -f $W/$i.wrote ]]; then wb=' ;;
     literal_off) swap "$f" '  literal_refs "$i" "$body" "$l0"' '  :' ;;
     literal_any_name) swap "$f" '[[ $nm != _ && -n ${IDX[$nm]+x} ]] && LIT' '[[ $nm != _ ]] && LIT' ;;
     *) echo "知らない壊し方: $1"; return 1 ;;
@@ -176,7 +196,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
   bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
   return 0
 }
-ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_no_work brief_no_full literal_off literal_any_name'
+ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name'
 red=0 green=0 miss=0 MISSED=() GREEN=()
 for k in ${SVAR_MUT:-$ALL}; do
   mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }

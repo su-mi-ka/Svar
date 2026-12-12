@@ -967,11 +967,13 @@ OUT=$(SVAR_LANG=en bash "$SVAR" --brief --as t -c 'echo hi'); RC=$?
 ok brief_one_line '((RC == 0 && $(bytes) <= 200)) && [[ $OUT == *"\"out\":\"hi\""* && $OUT == *"\"work\":"* ]]'
 printf 'As t, plz.\n声 = read("README.ja.md")\n行数 = 声 | sh("wc -l")\n' >"$T/brief_pipe.svar"
 OUT=$(SVAR_LANG=en bash "$SVAR" --brief --in "$HERE" "$T/brief_pipe.svar"); RC=$?
-held=$(line_of 声); w=${OUT##*\"work\":\"}; w=${w%%\"*}; f=${held##*\"out_file\":\"}; f=${f%%\"*}
-ok brief_pipe '((RC == 0 && $(bytes) <= 500)) && [[ $held != *"\"out\":"* ]] && cmp -s "$w/$f" "$HERE/README.ja.md" && field 行数 "\"out\":\"$(wc -l <"$HERE/README.ja.md")\""'
+held=$(line_of 声); f=${held##*\"out_path\":\"}; f=${f%%\"*}
+ok brief_pipe '((RC == 0 && $(bytes) <= 500)) && [[ $held != *"\"out\":"* && $held == *"\"out_path\":"* ]] && cmp -s "$f" "$HERE/README.ja.md" && field 行数 "\"out\":\"$(wc -l <"$HERE/README.ja.md")\"" && has "\"actor\":\"t\",\"work\":"'
 mkdir -p "$T/exs_brief"
 OUT=$(SVAR_LANG=en bash "$SVAR" --brief --in "$T/exs_brief" "$HERE/examples/superset.svar"); RC=$?
-ok brief_superset '((RC == 0 && $(bytes) <= 1000)) && field sizes "alpha has 5 letters" && field page "\"verified\":true" && has "\"name\":\"ticker\",\"stopped\":true"'
+# ok の行は既定と同じ字の欄を出さない: 行番号・試した数 1・書いた指紋・全部 ok の項目の内訳は出ない
+ok brief_superset '((RC == 0 && $(bytes) <= 1000)) && field sizes "alpha has 5 letters" && field sizes "\"items\":3" && field page "\"verified\":true" && field page "\"wrote\":" && has "{\"name\":\"ticker\",\"stopped\":true" && [[ $OUT != *"\"line\":"* && $OUT != *"\"sha256\":"* && $OUT != *"\"attempts\":1"* ]]'
+# ok でない行は、既定の声から actor・effect・wave・started・ended・allow だけを外した物と一字も違わない
 cat >"$T/brief_bad.svar" <<'E'
 As t, plz.
 元 = sh("echo 読まれる")
@@ -979,15 +981,57 @@ As t, plz.
 @verify(sh("false")) 送り = sh("true")
 飛ばし = 落ち?.sh("echo never")
 長い = sh("printf ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+@expect("^yes$") 合わず = sh("echo no")
+@idem("同じ数を返すだけで、やり直しても困らない") 許し = sh("exit 4")
+品 = say("alpha\nbeta")
+項目 = 品 |* sh <<'END'
+[ "$SVAR_ITEM" = beta ] && exit 7
+echo "$SVAR_ITEM ok"
+END
 E
-strip_times() { line_of "$1" | sed -E 's/"started":[0-9.]+,"ended":[0-9.]+/T/'; }
-OUT=$(SVAR_MAX=20 bash "$SVAR" "$T/brief_bad.svar"); RC_FULL=$?
-F1=$(strip_times 落ち); F2=$(strip_times 送り); F3=$(strip_times 飛ばし)
-OUT=$(SVAR_MAX=20 SVAR_BRIEF=1 bash "$SVAR" "$T/brief_bad.svar"); RC=$?
-B1=$(strip_times 落ち); B2=$(strip_times 送り); B3=$(strip_times 飛ばし)
-ok brief_not_ok_unchanged '((RC == RC_FULL && RC == 1)) && [[ -n $F1 && $F1 == "$B1" && $F2 == "$B2" && $F3 == "$B3" ]] && [[ $B1 == *"\"code\":9"* && $B1 == *"before-fail"* && $B1 == *"oops"* && $B1 == *"\"note\":"* ]]'
-w=${OUT##*\"work\":\"}; w=${w%%\"*}; held=$(line_of 元); f=${held##*\"out_file\":\"}; f=${f%%\"*}
-ok brief_held_and_full '[[ $held != *"\"out\":"* && $(<"$w/$f") == 読まれる ]] && field 長い "\"full\":" && field 長い "…" && has "\"state\":\"err\",\"work\":"'
+six_off() { sed -E -e 's/,"actor":"[^"]*","effect":"[^"]*","wave":[0-9]+,"started":[0-9.]+,"ended":[0-9.]+//' -e 's/,"allow":\{[^}]*\}//'; }
+OUT=$(SVAR_MAX=20 bash "$SVAR" "$T/brief_bad.svar"); RC_FULL=$?; FULL=$OUT
+OUT=$(SVAR_MAX=20 SVAR_BRIEF=1 bash "$SVAR" "$T/brief_bad.svar"); RC=$?; BRIEF=$OUT
+six_ok=1 nbad=0
+for nm in 落ち 送り 飛ばし 合わず 許し 項目; do
+  OUT=$FULL; fl=$(line_of "$nm"); f6=$(printf '%s' "$fl" | six_off)
+  OUT=$BRIEF; b6=$(line_of "$nm")
+  [[ -n $b6 && $b6 == "$f6" && $fl != "$f6" && $fl == *'"actor":'* ]] || six_ok=0
+  [[ $b6 == *'"actor":'* || $b6 == *'"effect":'* || $b6 == *'"wave":'* || $b6 == *'"started":'* || $b6 == *'"ended":'* || $b6 == *'"allow":'* ]] && six_ok=0
+  [[ $b6 == *'"state":"ok"'* ]] && six_ok=0
+  ((nbad++))
+done
+OUT=$FULL; field 許し '"allow":{"idem":' || six_ok=0
+OUT=$BRIEF
+ok brief_not_ok_six '((RC == RC_FULL && RC == 1 && six_ok && nbad == 6)) && field 落ち "\"code\":9" && field 落ち "before-fail" && field 落ち "oops" && field 許し "\"code\":4" && field 項目 "\"not_ok\":"'
+# 順番だけの . で読まれた行は、出力を出す。渡した先が落ちた行も、出力を出す（落ちた訳を一度で読めるように）
+held=$(line_of 元)
+ok brief_order_only_shown '[[ $held == *"\"out\":\"読まれる\""* && $held != *"out_path"* ]] && field 長い "\"full\":" && field 長い "…" && has "\"state\":\"err\",\"actor\":\"t\",\"work\":"'
+ok brief_failed_reader_shown 'field 品 "\"out\":\"alpha\\nbeta\"" && [[ $(line_of 品) != *"out_path"* ]]'
+printf 'As t, plz.\n先 = sh("echo first")\n後 = 先.sh("echo second")\n' >"$T/brief_order.svar"
+OUT=$(SVAR_BRIEF=1 bash "$SVAR" "$T/brief_order.svar"); RC=$?
+ok brief_order_ok_shown '((RC == 0)) && field 先 "\"out\":\"first\"" && [[ $(line_of 先) != *out_path* ]] && field 後 "\"out\":\"second\""'
+# {名.out} で読まれ、読んだ行が ok なら隠して道を返す。{名.state} だけ・@verify の {_.out} は読む相手に数えない。
+# 場所は、走りの場所と違う時だけ出す
+cat >"$T/brief_read.svar" <<'E'
+As t, plz.
+値 = sh("echo 42")
+使う = sh("sleep 0.5; echo got {値.out}")
+状 = sh("echo state")
+見る = sh("sleep 0.5; echo {状.state}")
+@verify(sh("echo {_.out}")) 自分 = sh("echo me")
+@in("sub") 場所 = sh("echo here")
+E
+mkdir -p "$T/brief_read_in/sub"
+OUT=$(SVAR_BRIEF=1 bash "$SVAR" --in "$T/brief_read_in" "$T/brief_read.svar"); RC=$?
+held=$(line_of 値); f=${held##*\"out_path\":\"}; f=${f%%\"*}
+ok brief_ref_held '((RC == 0)) && [[ $held != *"\"out\":"* && $held == *"out_path"* && -n $f && $(<"$f") == 42 ]] && field 使う "\"out\":\"got 42\""'
+ok brief_state_ref_shown 'field 状 "\"out\":\"state\"" && field 見る "\"out\":\"ok\""'
+ok brief_verify_self_shown 'field 自分 "\"out\":\"me\"" && field 自分 "\"verified\":true"'
+ok brief_cwd_only_when_moved 'field 場所 "\"cwd\":" && [[ $(line_of 値) != *"\"cwd\":"* && $(line_of 使う) != *"\"cwd\":"* ]]'
+# 受け取りを断った行も、軽い返りでは actor を外し、返事に名乗りを残す
+OUT=$(bash "$SVAR" --brief --as t --len 1 -c 'echo hi' 2>&1); RC=$?
+ok brief_refused '((RC == 4)) && has "\"line\":0," && [[ $OUT != *"\"actor\":\"t\",\"received\""* ]] && has "\"summary\":{\"state\":\"err\",\"actor\":\"t\"}}"'
 OUT=$(SVAR_BRIEF=2 bash "$SVAR" --as t -c 'echo hi' 2>&1); RC=$?
 ok brief_bad_value '((RC == 2)) && has SVAR_BRIEF'
 
