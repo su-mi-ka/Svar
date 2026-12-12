@@ -1,0 +1,23 @@
+#!svar
+As Raphael, plz.
+
+# Lines that read nothing from each other start together (wave 0).
+day = sh("date +%F")
+host = sh("uname -s")
+tally = py <<'PY'
+words = "seraph voice again reply".split()
+print(len(words), max(words, key=len), sep="|")
+PY
+
+# A pipe hands the whole output to the next line's stdin: nothing to quote.
+names = sh("printf 'c.txt\\na.txt\\nb.txt\\n'")
+ordered = names | py("import sys; print(','.join(sorted(sys.stdin.read().split())))")
+
+# @strict stops at a failure inside a pipeline. Exit 0 is not enough: the output has to say so.
+@strict @expect("^3$") @reject("rror") count = names | sh("grep -c txt")
+
+# Read back what you wrote before you call it written.
+@verify(sh("grep -q Raphael \"{_.out}\"")) note = sh("f=$(mktemp); echo Raphael {day.out} {host.out} > \"$f\"; echo \"$f\"")
+
+# Only steps that are safe to repeat may be retried, and only with a reason.
+@idem("only checks that RANDOM is set and writes nothing") roll = sh("test -n \"$RANDOM\"").again(2)

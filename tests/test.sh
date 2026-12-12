@@ -1,0 +1,929 @@
+#!/usr/bin/env bash
+# svar（bash だけで書いた版）の柵。Python を使わない。
+#   bash tests/test.sh            # bin/svar を試す
+#   SVAR=別の道 bash tests/test.sh # 壊した写しを試す
+set -u
+unset SVAR_AS SVAR_IN; export SVAR_LANG=ja   # 柵は日本語の文で照らす。名乗りと場所を、呼んだ人の環境から持ち込まない
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+SVAR=${SVAR:-$HERE/bin/svar}
+T=$(mktemp -d "${TMPDIR:-/tmp}/svartest.XXXXXX")
+mkdir -p "$T/cwd0" && cd "$T/cwd0" || exit 2   # 柵は木の外で走る（--in を見ない壊れ方をしても、呼んだ場所を汚さない）
+PASS=0 FAIL=0 FAILED=() SKIP=0 SKIPNOTE=()
+ok() { if eval "$2"; then ((PASS++)); else ((FAIL++)); FAILED+=("$1"); printf 'FAIL %s\n--- 出力 ---\n%s\n' "$1" "$OUT" >&2; if [[ ${SVAR_FAIL_FAST:-0} == 1 ]]; then printf '落ちた: %s\n' "$1"; exit 1; fi; fi; }
+run() { # run 記術の名 [引数…] — 標準入力の記術を走らせて OUT と RC に
+  cat >"$T/$1.svar"; local n=$1; shift
+  OUT=$(bash "$SVAR" "$@" "$T/$n.svar" 2>&1); RC=$?
+}
+has() { [[ $OUT == *"$1"* ]]; }
+line_of() { local l; while IFS= read -r l; do [[ $l == *"\"name\":\"$1\""* ]] && { printf '%s' "$l"; return; }; done <<<"$OUT"; }
+field() { [[ $(line_of "$1") == *"$2"* ]]; }
+
+# Human messages follow SVAR_LANG; names, JSON fields and status codes stay stable.
+OUT=$(bash "$HERE/tests/messages.sh" "$SVAR" 2>&1); RC=$?
+ok lang_catalog '((RC == 0))'
+cat >"$T/english.svar" <<'SVAR'
+As t, plz.
+成功 = say("そのまま")
+failed = sh("exit 9")
+@verify(sh("false")) sent = sh("true")
+skipped = failed?.sh("true")
+SVAR
+OUT=$(SVAR_LANG=en bash "$SVAR" "$T/english.svar"); RC=$?
+ok lang_en_states '((RC == 1)) && field 成功 "\"out\":\"そのまま\"" && field failed "\"state\":\"err\"" && field failed "\"code\":9" && field sent "\"state\":\"unknown\"" && field skipped "\"state\":\"skipped\""'
+ok lang_en_reply 'has "Completed: 成功" && has "Failed: failed" && has "Sent, effect unconfirmed: sent" && has "Skipped: skipped"'
+ok lang_en_effect 'field 成功 "\"effect\":\"read only\"" && field failed "\"effect\":\"may have side effects\""'
+ok lang_en_note 'field failed "\"note\":\"exit code 9\"" && field sent "@verify"'
+OUT=$(SVAR_LANG=en bash "$SVAR" --plan "$T/english.svar")
+ok lang_en_plan 'has "\"plan\"" && has "\"effect\":\"read only\"" && has "\"name\":\"成功\""'
+OUT=$(SVAR_LANG=en SVAR_MAX=4 bash "$SVAR" --as t -c 'printf ABCDEFGH'); RC=$?
+ok lang_en_clip '((RC == 0)) && field command "AB\\n…[4 characters omitted]…\\nGH" && has "\"lines\":{\"command\":\"ok\"}"'
+OUT=$(SVAR_LANG=en bash "$SVAR" --as t --len 0 -c 'exit 9'); RC=$?
+ok lang_en_integrity '((RC == 4)) && field command "expected 0 bytes" && has "Command not run"'
+OUT=$(SVAR_LANG=en bash "$SVAR" --help); RC=$?
+ok lang_en_help '((RC == 0)) && has "Usage:" && has "As NAME, plz." && has "SVAR_SERVE_WAIT" && has "{name.path}" && (($(wc -l <<<"$OUT") <= 40))'
+OUT=$(SVAR_LANG=ja bash "$SVAR" --help); RC=$?
+ok lang_ja_help '((RC == 0)) && has "使い方" && has "--argv-sha256" && (($(wc -l <<<"$OUT") <= 40))'
+OUT=$(SVAR_LANG=xx bash "$SVAR" --help); RC=$?
+ok lang_invalid '((RC == 2)) && has "\"note\":" && has "SVAR_LANG" && has "xx"'
+OUT=$(env -u SVAR_LANG -u LC_ALL -u LC_MESSAGES LANG=ja_JP.UTF-8 bash "$SVAR" --help 2>/dev/null)
+ok lang_default_ja 'has "使い方"'
+OUT=$(env -u SVAR_LANG -u LC_ALL LC_MESSAGES=ja_JP.UTF-8 LANG=C bash "$SVAR" --help 2>/dev/null)
+ok lang_default_messages 'has "使い方"'
+OUT=$(env -u SVAR_LANG LC_ALL=C LC_MESSAGES=ja_JP.UTF-8 LANG=ja_JP.UTF-8 bash "$SVAR" --help 2>/dev/null)
+ok lang_default_all 'has "Usage:"'
+OUT=$(env -u SVAR_LANG -u LC_ALL -u LC_MESSAGES LANG=C bash "$SVAR" --help)
+ok lang_default_en 'has "Usage:"'
+# Exercise missing keys in both the parser and a background worker.
+sed '/^declare -A MSG_EN=(/,/^)/{ /^[[:space:]]*\[parse_no_actor\]=/d; /^[[:space:]]*\[rt_exit_code\]=/d; }' "$SVAR" >"$T/missing.en"
+printf 'true\n' >"$T/no-actor.sh"
+OUT=$(SVAR_LANG=en bash "$T/missing.en" "$T/no-actor.sh" 2>&1); RC=$?
+ok lang_no_fallback '((RC == 4)) && has "parse_no_actor"'
+OUT=$(SVAR_LANG=en bash "$T/missing.en" --as t -c 'exit 9' 2>&1); RC=$?
+ok lang_missing_worker '((RC == 4)) && has "rt_exit_code"'
+
+# --- 例がそのまま通る ---
+OUT=$(bash "$SVAR" "$HERE/examples/声.svar" 2>&1); RC=$?
+ok example_rc '((RC == 0))'
+ok example_reply 'has "できたと言える: 日付、機体、セラフィム、記録、返事、歌声、書く、柵"'
+ok example_verified 'field 書く "\"verified\":true"'
+
+# --- 読めない記術は一行も走らせない（終了 2） ---
+run no_actor < <(printf '日付 = sh("touch %s/ran")\n' "$T"); ok no_actor '((RC == 2)) && [[ ! -e $T/ran ]] && has 名乗り'
+run bad_call <<'E'
+As t, plz.
+a = rm("x")
+E
+ok unknown_call '((RC == 2)) && has 知らない呼び出し'
+run bad_mark <<'E'
+As t, plz.
+@yolo a = sh("true")
+E
+ok unknown_mark '((RC == 2)) && has 知らない印'
+run bad_re <<'E'
+As t, plz.
+@expect("(") a = sh("true")
+E
+ok bad_regex '((RC == 2)) && has 読めない正規表現'
+run undef <<'E'
+As t, plz.
+a = sh("echo {b.out}")
+E
+ok undefined_name '((RC == 2)) && has まだ無い名前'
+run dup <<'E'
+As t, plz.
+a = sh("true")
+a = sh("true")
+E
+ok duplicate_name '((RC == 2)) && has 二度付けられない'
+run again_noidem <<'E'
+As t, plz.
+a = sh("true").again(2)
+E
+ok again_needs_idem '((RC == 2)) && has @idem'
+
+# --- 状態は観測が決める ---
+run expect <<'E'
+As t, plz.
+@expect("passed") 柵 = sh("echo 3 failed")
+E
+ok expect_mismatch_err '((RC == 1)) && field 柵 "\"state\":\"err\"" && field 柵 "@expect"'
+run reject <<'E'
+As t, plz.
+@reject("Traceback") 柵 = sh("echo Traceback >&2; exit 0")
+E
+ok reject_stderr_err '((RC == 1)) && field 柵 "@reject"'
+run guard <<'E'
+As t, plz.
+前 = sh("exit 7")
+後 = 前?.say("起きた")
+読む人 = sh("echo {後.out}")
+E
+ok guard_skips '((RC == 1)) && field 後 "\"state\":\"skipped\"" && field 読む人 "\"state\":\"skipped\"" && has "起こさなかった: 後、読む人"'
+run verify <<'E'
+As t, plz.
+@verify(sh("test -s /nonexistent/{_.out}")) 送る = sh("echo x")
+E
+ok verify_unknown '((RC == 3)) && field 送る "\"state\":\"unknown\"" && field 送る "\"verified\":false" && has "送ったまで（効いたかは分からない）: 送る"'
+t0=$EPOCHREALTIME
+run tmo <<'E'
+As t, plz.
+@timeout(1) 待つ = sh("sleep 5")
+E
+t1=$EPOCHREALTIME
+ok timeout_unknown '((RC == 3)) && field 待つ "時間切れ" && (( ${t1%.*} - ${t0%.*} < 4 ))'
+t0=$EPOCHREALTIME
+run par <<'E'
+As t, plz.
+a = sh("sleep 1")
+b = sh("sleep 1")
+c = sh("sleep 1")
+d = sh("sleep 1")
+E
+t1=$EPOCHREALTIME
+parallel_overlap() {
+  local l start end max_start=0 min_end=9999999999999999
+  for n in a b c d; do
+    l=$(line_of "$n")
+    [[ $l =~ \"started\":([0-9]+[.][0-9]+) ]] || return 1
+    start=${BASH_REMATCH[1]/./}
+    [[ $l =~ \"ended\":([0-9]+[.][0-9]+) ]] || return 1
+    end=${BASH_REMATCH[1]/./}
+    ((start > max_start)) && max_start=$start
+    ((end < min_end)) && min_end=$end
+  done
+  ((max_start < min_end))
+}
+ok parallel '((RC == 0)) && parallel_overlap'
+cnt=$T/cnt
+run again <<E
+As t, plz.
+@idem("数え直しても同じ数を書くだけ") 二度 = sh("n=\$(cat $cnt 2>/dev/null || echo 0); n=\$((n+1)); echo \$n > $cnt; test \$n -ge 2").again(3)
+E
+ok again_retries '((RC == 0)) && field 二度 "\"attempts\":2"'
+
+# --- 長い出力は黙って切らない。後ろには切る前の全文 ---
+OUT=$(printf 'As t, plz.\n長 = sh("printf %%050d 0")\n数 = sh("printf %%s {長.out} | wc -c")\n' >"$T/clip.svar"; SVAR_MAX=10 bash "$SVAR" "$T/clip.svar" 2>&1); RC=$?
+ok truncation_marked 'field 長 "\"truncated\":{\"out\":{\"chars\":50"'
+ok truncation_full_passed '[[ $(line_of 数) =~ \"out\":\"[[:space:]]*50\" ]]'
+
+# --- 文字の書き方 ---
+run esc <<'E'
+As t, plz.
+ユ = say("ム\t終")
+制 = sh("printf 'a\\001b'")
+E
+ok unicode_escape 'field ユ "\"out\":\"ム\\t終\""'
+ok control_char_json 'field 制 "a\\u0001b"'
+run mu <<'E'
+As t, plz.
+セラフィム = say("名前の中のム（E3 83 A0）を空白と読まない")
+E
+ok name_with_A0_byte '((RC == 0)) && field セラフィム ok'
+
+# --- 境目の四つの穴: 長さ・展開・改行・引用符を sh と wsl に通す ---
+long=$(printf 'a%.0s' {1..9000})
+long2=$(printf 'b%.0s' {1..40000})
+hard() { # hard 呼び出しの名
+  cat <<E
+As t, plz.
+長さ = $1("printf %s $long | wc -c")
+上限 = $1("printf %s $long2 | wc -c")
+展開 = $1("printf '%s' '*?[ab]{c,d}~'")
+改行 = $1("x=第二行\necho \$x")
+引用 = $1("echo 'x\"y' \"it's\"")
+E
+}
+run hard_sh < <(hard sh)
+ok sh_len9000 '[[ $(line_of 長さ) =~ \"out\":\"[[:space:]]*9000\" ]]'
+ok sh_len40000 '[[ $(line_of 上限) =~ \"out\":\"[[:space:]]*40000\" ]]'
+ok sh_glob 'field 展開 "\"out\":\"*?[ab]{c,d}~\""'
+ok sh_newline 'field 改行 "\"out\":\"第二行\""'
+ok sh_quotes 'field 引用 "\"out\":\"x\\\"y it'"'"'s\""'
+if [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]] && command -v wsl.exe >/dev/null && [[ ${SVAR_TEST_WSL:-1} == 1 ]]; then
+  run hard_wsl < <(hard wsl)
+  ok wsl_len9000 '[[ $(line_of 長さ) =~ \"out\":\"[[:space:]]*9000\" ]]'
+  ok wsl_len40000 '[[ $(line_of 上限) =~ \"out\":\"[[:space:]]*40000\" ]]'
+  ok wsl_glob 'field 展開 "\"out\":\"*?[ab]{c,d}~\""'
+  ok wsl_newline 'field 改行 "\"out\":\"第二行\""'
+  ok wsl_quotes 'field 引用 "\"out\":\"x\\\"y it'"'"'s\""'
+  run wsl_is_linux <<'E'
+As t, plz.
+機体 = wsl("uname -s")
+E
+  ok wsl_runs_linux 'field 機体 "\"out\":\"Linux\""'
+fi
+
+# --- 子へは呼んだ人のロケールを返す（svar の C を漏らさない） ---
+run lc_unset <<'E'
+As t, plz.
+l = sh("echo [${LC_ALL-unset}]")
+E
+OUT=$(env -u LC_ALL bash "$SVAR" "$T/lc_unset.svar" 2>&1)
+ok child_lc_unset 'field l "\"out\":\"[unset]\""'
+OUT=$(LC_ALL=C.UTF-8 bash "$SVAR" "$T/lc_unset.svar" 2>&1)
+ok child_lc_kept 'field l "\"out\":\"[C.UTF-8]\""'
+
+# --- 計画は走らせない ---
+run plan --plan <<E
+As t, plz.
+a = sh("touch $T/plan_ran")
+b = sh("echo {a.out}")
+E
+ok plan_no_run '((RC == 0)) && [[ ! -e $T/plan_ran ]] && has "\"waits\":[\"a\"]"'
+
+# --- 0.7.0 塊（<<区切り）: 引用・\・バッククォート・# の行・空の行・行の頭の空白を一字も変えない ---
+run blk <<'E'
+As t, plz.
+塊 = sh <<'END'
+# 注釈も空の行もそのまま
+a='C:\Users\x\\y'; b="it's"; c='x"y'
+x=$(cat <<'X'
+  indented
+X
+)
+
+printf '%s|%s|%s|%s|%s\n' "${#a}" "$b" "$c" "$(echo `echo bq`)" "${#x}"
+END
+後 = say("塊の後ろの行も読む")
+E
+ok block_verbatim '((RC == 0)) && field 塊 "13|it" && has "x\\\"y|bq|10" && field 後 "塊の後ろの行も読む"'
+run blk_i <<'E'
+As t, plz.
+甲 = say("天使")
+乙 = sh <<END
+printf '%s\n' "{甲.out}の声" 'a\b'
+END
+丙 = sh <<'END'
+echo '{甲.out}'
+END
+E
+ok block_interp '((RC == 0)) && field 乙 "天使の声\\na\\\\b" && field 乙 "\"wave\":1"'
+ok block_quoted_no_interp '((RC == 0)) && field 丙 "\"out\":\"{甲.out}\"" && field 丙 "\"wave\":0"'
+run blk_open <<'E'
+As t, plz.
+a = sh <<END
+echo 閉じない
+E
+ok block_unclosed '((RC == 2)) && has 閉じていない'
+
+# --- 0.7.0 パイプ（|・?|）: 受け手の出力の全文を標準入力へ。文字へ埋めないので引用で崩れない ---
+run pipe <<'E'
+As t, plz.
+元 = sh("printf 'b\\na\\nc\\n'")
+並べ = 元 | sh("sort | tr '\\n' ,")
+落 = sh("echo 残り; exit 3")
+受け = 落 | sh("cat")
+守り = 落 ?| sh("cat")
+E
+ok pipe_stdin '((RC == 1)) && field 並べ "\"out\":\"a,b,c,\"" && field 並べ "\"wave\":1"'
+ok pipe_runs_after_err 'field 受け "\"state\":\"ok\"" && field 受け "\"out\":\"残り\""'
+ok pipe_guard_skips 'field 守り "\"state\":\"skipped\"" && field 守り "?|"'
+run pipe_plan --plan <<'E'
+As t, plz.
+元 = sh("echo x")
+先 = 元 | sh("cat")
+E
+ok plan_stdin '((RC == 0)) && has "\"stdin\":\"元\""'
+run pipe_say <<'E'
+As t, plz.
+元 = sh("echo x")
+先 = 元 | say("y")
+E
+ok pipe_needs_runner '((RC == 2)) && has パイプ'
+
+# --- 0.7.0 @strict: パイプの途中の失敗で止まる ---
+run strict <<'E'
+As t, plz.
+@strict 厳 = sh("false | true; echo 走った")
+緩 = sh("false | true; echo 走った")
+E
+ok strict_pipefail '((RC == 1)) && field 厳 "\"state\":\"err\"" && ! field 厳 走った && field 緩 "\"out\":\"走った\""'
+run strict_say <<'E'
+As t, plz.
+@strict x = say("y")
+E
+ok strict_only_shell '((RC == 2)) && has @strict'
+
+# --- 0.7.0 py / node: 中身はファイルで渡す（-c で渡さない）。道具が無い機体では飛ばす ---
+py_ok() { [[ $(timeout 15 "$1" -c 'print(6*7)' 2>/dev/null | tr -d '\r') == 42 ]]; }
+node_ok() { [[ $(timeout 15 "$1" -e 'process.stdout.write(String(6*7))' 2>/dev/null | tr -d '\r') == 42 ]]; }
+pick() { # pick 確かめ 候補… — ストアの殻（WindowsApps）を外し、本物かを短い上限で確かめる
+  local f=$1 c p; shift
+  for c in "$@"; do
+    [[ -n $c ]] || continue
+    p=$(type -P "$c") || continue
+    [[ $p == *WindowsApps* ]] && continue
+    "$f" "$p" && { printf '%s' "$p"; return 0; }
+  done
+  return 1
+}
+if PYX=$(pick py_ok ${SVAR_TEST_PYTHON:-} python3 python py); then
+  export SVAR_PYTHON=$PYX
+  run py <<'E'
+As t, plz.
+数 = py <<'END'
+import sys
+s = 'C:\\Users "q"'
+print(sum(range(10)), "日本語", s, sep="|")
+END
+元 = sh("printf 'b\\na\\n'")
+並べ = 元 | py("import sys; print(','.join(sorted(sys.stdin.read().split())))")
+E
+  ok py_block '((RC == 0)) && field 数 "45|日本語|C:\\\\Users \\\"q\\\""'
+  ok py_pipe 'field 並べ "\"out\":\"a,b\""'
+  OUT=$(bash "$SVAR" "$HERE/examples/chain.svar" 2>&1); RC=$?
+  ok example_chain_rc '((RC == 0))'
+  ok example_chain_reply 'has "できたと言える: day、host、tally、names、ordered、count、note、roll"'
+  ok example_chain_waves 'field ordered "\"wave\":1" && field roll "\"wave\":0" && field note "\"verified\":true"'
+  run py_path <<'E'
+As t, plz.
+元 = sh("printf 'q q\\n'")
+読 = py("print(open(r'{元.path}', encoding='utf-8').read().count('q'))")
+E
+  ok path_py 'field 読 "\"out\":\"2\""'
+  unset SVAR_PYTHON
+else ((SKIP += 6)); SKIPNOTE+=("Python が無い（py_block・py_pipe・example_chain_rc・example_chain_reply・example_chain_waves・path_py）"); fi
+if NDX=$(pick node_ok ${SVAR_TEST_NODE:-} node); then
+  export SVAR_NODE=$NDX
+  run nd <<'E'
+As t, plz.
+節 = node <<'END'
+const s = 'C:\\Users "q"';
+console.log([[1, 2, 3].reduce((a, b) => a + b), '日本語', s].join('|'));
+END
+E
+  ok node_block '((RC == 0)) && field 節 "6|日本語|C:\\\\Users \\\"q\\\""'
+  unset SVAR_NODE
+else ((SKIP += 1)); SKIPNOTE+=("Node が無い（node_block）"); fi
+
+# --- rye-fences: 許しには理由を・一度も走らない柵を緑にしない・観測の時刻 ---
+run why_none <<'E'
+As t, plz.
+@idem a = sh("true").again(1)
+E
+ok idem_needs_reason '((RC == 2)) && has 理由が要る'
+run why_short <<'E'
+As t, plz.
+@pure("短い") a = sh("true")
+E
+ok reason_too_short '((RC == 2)) && has 理由が短い'
+run why_ok --plan <<'E'
+As t, plz.
+@pure("ファイルを読むだけで何も書かない") a = sh("cat /dev/null")
+E
+ok allow_in_plan '((RC == 0)) && has "\"allow\":{\"pure\":\"ファイルを読むだけで何も書かない\"}"'
+run empty_sh <<'E'
+As t, plz.
+a = sh <<'END'
+# 注釈だけ
+
+END
+E
+ok empty_command_refused '((RC == 2)) && has 中身の無い'
+run empty_verify <<'E'
+As t, plz.
+@verify(sh("# 何もしない")) a = sh("echo x")
+E
+ok empty_verify_refused '((RC == 2)) && has 中身が無い'
+run say_verify <<'E'
+As t, plz.
+@verify(say("x")) a = sh("echo x")
+E
+ok say_verify_refused '((RC == 2)) && has "say は使えない"'
+OUT=$(bash "$SVAR" --as t -c '# 注釈だけ' 2>&1); RC=$?
+ok c_empty_refused '((RC == 2)) && has 中身の無い'
+OUT=$(bash "$SVAR" --as t -c 'echo x' 2>&1); RC=$?
+ok summary_observed '((RC == 0)) && has "\"observed\":\"20"'
+
+# ===== 0.8.0 =====
+work_of() { [[ $OUT =~ \"work\":\"([^\"]+)\" ]] && printf '%s' "${BASH_REMATCH[1]}"; }
+CR=$'\r'
+
+# --- bash の上位互換: 名乗りの行が無いファイルは、丸ごと素の bash。一字も変えずに bash へ渡す ---
+cat >"$T/pure.sh" <<'E'
+#!/usr/bin/env bash
+# 素の bash の台本（svar の文に見える行が、ヒアドキュメントの中にも外にもある）
+name=value; n=0
+f() { printf '%s|' "$@"; }
+for x in a 'b c' "$name"; do n=$((n + 1)); done
+cat <<EOF
+x = sh("これは bash の字")
+@expect("これも")
+EOF
+function @notice { echo "notice:$1"; }
+@notice ok
+marker() { printf 'marker:%s|' "$@"; cat; }
+marker = sh <<EOF
+body
+EOF
+f "$1" "$#" "$n" "$LINENO"
+exit 7
+E
+bash "$T/pure.sh" 'p q' r >"$T/pure.want" 2>/dev/null; want_rc=$?
+OUT=$(bash "$SVAR" --as t "$T/pure.sh" 'p q' r 2>&1); RC=$?
+ok bash_pure_script '((RC == 1 && want_rc == 7)) && field bash:3 "\"code\":7" && cmp -s "$(work_of)/0.out" "$T/pure.want" && has "\"args\":2"'
+OUT=$(bash "$SVAR" "$T/pure.sh" 2>&1); RC=$?
+ok bash_needs_actor '((RC == 2)) && has 名乗り'
+OUT=$(SVAR_AS=t bash "$SVAR" "$T/pure.sh" x 2>&1); RC=$?
+ok actor_from_env '((RC == 1)) && has "\"actor\":\"t\""'
+printf 'As 別人, plz.\necho x\n' >"$T/actor2.svar"
+OUT=$(bash "$SVAR" --as t "$T/actor2.svar" 2>&1); RC=$?
+ok actor_mismatch_refused '((RC == 2)) && has 名乗りが食い違う'
+OUT=$(printf 'echo 標準入力の bash; exit 3\n' | bash "$SVAR" --as t 2>&1); RC=$?
+ok bash_from_stdin '((RC == 1)) && field bash:1 "\"out\":\"標準入力の bash\"" && field bash:1 "\"code\":3"'
+# 名乗りの行がある記術では、svar の文と素の bash を混ぜられる。塊は書いた順を守る
+cat >"$T/mixed.svar" <<'E'
+As t, plz.
+v=first; echo "$v:$1"
+甲 = sh("echo 並ぶ")
+乙 = sh("echo {bash:2.out}")
+echo "[${v-unset}]" \
+  続き
+丙 = bash:5 | sh("tr a-z A-Z")
+cat <<EOF
+丁 = sh("塊の中")
+EOF
+E
+OUT=$(bash "$SVAR" "$T/mixed.svar" 引数 2>&1); RC=$?
+ok bash_mixed '((RC == 0)) && field bash:2 "\"out\":\"first:引数\"" && field 乙 "\"out\":\"first:引数\"" && field bash:5 "\"out\":\"[unset] 続き\"" && field 丙 "\"out\":\"[UNSET] 続き\""'
+ok bash_barrier_waves 'field bash:2 "\"wave\":0" && field 甲 "\"wave\":1" && field bash:5 "\"wave\":2" && field 丙 "\"wave\":3" && field bash:8 "\"wave\":4"'
+ok bash_heredoc_keeps_stmt_like 'field bash:8 "丁 = sh(\\\"塊の中\\\")"'
+OUT=$(bash "$SVAR" --plan "$T/mixed.svar" 2>&1); RC=$?
+ok plan_bash_chunks '((RC == 0)) && has "\"name\":\"bash:2\",\"call\":\"sh\",\"wave\":0" && has "\"bash\":true"'
+printf 'As t, plz.\n\n\necho $LINENO; nosuchcmd_svar\n' >"$T/lineno.svar"
+OUT=$(bash "$SVAR" "$T/lineno.svar" 2>&1); RC=$?
+ok bash_line_numbers 'field bash:4 "\"out\":\"4\"" && field bash:4 "svar:bash:4: line 4:"'
+cat >"$T/cont.svar" <<'E'
+As t, plz.
+printf '%s\n' \
+z = q | sh <<EOF
+echo inner
+EOF
+E
+OUT=$(bash "$SVAR" "$T/cont.svar" 2>&1); RC=$?
+ok bash_backslash_continues '((RC == 0)) && field bash:2 "\"out\":\"inner\""'
+OUT=$(bash "$SVAR" --bogus "$T/mixed.svar" 2>&1); RC=$?
+ok unknown_option_refused '((RC == 2)) && has 知らない印'
+
+# --- 場所（@in・--in）: 入れなければ一字も走らせない。実際の場所を声と summary に残す ---
+mkdir -p "$T/site/d1"
+run in_mark --in "$T/site" <<'E'
+As t, plz.
+@in("d1") 中 = sh("pwd; echo x > here.txt")
+外 = sh("pwd")
+@in("nope") 無 = sh("echo ran > ../ran_marker")
+E
+ok in_relative_to_in '((RC == 1)) && [[ -e $T/site/d1/here.txt ]] && field 中 "/site/d1\",\"err\"" && field 中 "\"cwd\":" && field 外 "/site\",\"err\""'
+ok in_missing_runs_nothing 'field 無 "\"state\":\"err\"" && field 無 "\"code\":126" && [[ ! -e $T/site/ran_marker ]]'
+ok summary_cwd 'has "\"cwd\":\"$T/site\""'
+OUT=$(bash "$SVAR" --in "$T/nonexistent" "$T/in_mark.svar" 2>&1); RC=$?
+ok in_missing_refuses '((RC == 2)) && has 作業の場所が無い'
+OUT=$(bash "$SVAR" --as t --in "$T/site/d1" -c 'pwd' 2>&1); RC=$?
+ok c_in '((RC == 0)) && field 命令 "/site/d1\",\"err\""'
+
+# --- write: 一字も変えずに書き、読み戻して初めて ok ---
+run wr --in "$T/site" <<'E'
+As t, plz.
+書 = write("w/a b.txt") <<'END'
+  C:\\Users "q" $HOME {x.out} `bt`
+# 注釈も残る
+
+END
+空 = write("w/empty.txt") <<'END'
+END
+元 = sh("printf 'x\\ny'")
+管 = 元 | write("w/piped.txt")
+甲 = say("天使")
+埋 = write("w/{甲.out}.txt") <<END
+{甲.out}の声 'a\b'
+END
+E
+printf '  C:\\\\Users "q" $HOME {x.out} `bt`\n# 注釈も残る\n\n' >"$T/w.want"
+ok write_verbatim '((RC == 0)) && cmp -s "$T/site/w/a b.txt" "$T/w.want" && field 書 "\"verified\":true" && field 書 "\"wrote\":{\"bytes\":"'
+ok write_empty '[[ -f $T/site/w/empty.txt && ! -s $T/site/w/empty.txt ]]'
+ok write_piped_bytes '[[ $(od -An -c "$T/site/w/piped.txt" | tr -d " \n") == "x\\ny" ]]'
+ok write_interp '[[ $(<"$T/site/w/天使.txt") == "天使の声 '"'"'a\\b'"'"'" ]] && field 埋 "\"wave\":1"'
+run wr_nobody <<'E'
+As t, plz.
+a = write("x.txt")
+E
+ok write_needs_body '((RC == 2)) && has 書く中身'
+run wr_dir --in "$T/site" <<'E'
+As t, plz.
+a = write("d1") <<'END'
+x
+END
+E
+ok write_not_regular '((RC == 1)) && field a ふつうのファイルではない && [[ -d $T/site/d1 ]]'
+if [[ ${OSTYPE:-} != msys* && ${OSTYPE:-} != cygwin* ]]; then
+  printf 'old\n' >"$T/site/w/mode.sh"; chmod 750 "$T/site/w/mode.sh"
+  run wr_mode --in "$T/site" <<'E'
+As t, plz.
+a = write("w/mode.sh") <<'END'
+echo new
+END
+E
+  ok write_keeps_mode '[[ $(stat -c %a "$T/site/w/mode.sh") == 750 && $(<"$T/site/w/mode.sh") == "echo new" ]]'
+fi
+
+# --- {名.path}: 値を命令の字へ埋めずに、全文のファイルの道を渡す ---
+run pth <<'E'
+As t, plz.
+元 = sh("printf 'a b\\n$x \"q\"\\n'")
+数 = sh("wc -l < '{元.path}'")
+@verify(sh("test -s '{_.path}'")) 戻 = sh("echo y")
+E
+ok path_sh '((RC == 0)) && [[ $(line_of 数) =~ \"out\":\"[[:space:]]*2\" ]] && field 戻 "\"verified\":true"'
+
+# --- --again: 前の走りで ok だった行は走らせ直さない。送ったまでの行は、読み戻しか @idem が無ければ送り直さない ---
+mkdir -p "$T/ag"
+cat >"$T/ag.svar" <<'E'
+As t, plz.
+一 = sh("echo x >> cnt1; echo one")
+二 = sh("test -e flag")
+三 = 一 | sh("cat; echo y >> cnt3")
+E
+OUT=$(bash "$SVAR" --in "$T/ag" "$T/ag.svar" 2>&1); RC=$?; W1=$(work_of)
+ok again_first_run '((RC == 1)) && [[ -d $W1 ]] && field 二 "\"state\":\"err\""'
+: >"$T/ag/flag"
+OUT=$(bash "$SVAR" --in "$T/ag" --again "$W1" "$T/ag.svar" 2>&1); RC=$?; W2=$(work_of)
+ok again_reuses_ok '((RC == 0)) && [[ $(wc -l <"$T/ag/cnt1") -eq 1 && $(wc -l <"$T/ag/cnt3") -eq 1 ]] && field 一 "\"reused\":true" && field 三 "\"reused\":true" && field 三 "\"out\":\"one\""'
+ok again_reruns_failed 'field 二 "\"state\":\"ok\"" && ! field 二 reused'
+ok again_reply_splits 'has "できたと言える: 二" && has "前の走りで確かめた（今回は走らせ直していない）: 一、三" && has "\"again\":"'
+sed -i 's/echo one/echo one; true/' "$T/ag.svar"
+OUT=$(bash "$SVAR" --in "$T/ag" --again "$W2" "$T/ag.svar" 2>&1); RC=$?
+ok again_changed_line_reruns '((RC == 0)) && [[ $(wc -l <"$T/ag/cnt1") -eq 2 && $(wc -l <"$T/ag/cnt3") -eq 1 ]] && ! field 一 reused && field 三 "\"reused\":true"'
+OUT=$(bash "$SVAR" --again "$T/nonexistent" "$T/ag.svar" 2>&1); RC=$?
+ok again_missing_refuses '((RC == 2)) && has "--again の置き場"'
+cat >"$T/un.svar" <<'E'
+As t, plz.
+@timeout(1) 送 = sh("echo s >> sent; sleep 3")
+@timeout(1) @verify(sh("test -e arrived")) 確 = sh("echo s >> sent_v; sleep 3")
+@idem("同じ行を足すだけで、何度やっても困らない") @timeout(1) 度 = sh("echo s >> sent_i; sleep 3")
+E
+OUT=$(bash "$SVAR" --in "$T/ag" "$T/un.svar" 2>&1); RC=$?; W1=$(work_of)
+ok unknown_first '((RC == 3))'
+: >"$T/ag/arrived"
+OUT=$(bash "$SVAR" --in "$T/ag" --again "$W1" "$T/un.svar" 2>&1); RC=$?
+ok again_unknown_not_resent '[[ $(wc -l <"$T/ag/sent") -eq 1 ]] && field 送 "\"state\":\"unknown\"" && field 送 送り直さない'
+ok again_unknown_verified '[[ $(wc -l <"$T/ag/sent_v") -eq 1 ]] && field 確 "\"state\":\"ok\"" && field 確 "\"verified\":true"'
+ok again_unknown_idem_resent '[[ $(wc -l <"$T/ag/sent_i") -eq 2 ]]'
+# 素の bash の塊は、前の行が一つでも走り直したら走り直す。何も走り直さなければ使い回す
+mkdir -p "$T/agb"
+cat >"$T/agb.svar" <<'E'
+As t, plz.
+一 = sh("test -e flag2 && echo ok1")
+echo b >> cntb
+E
+OUT=$(bash "$SVAR" --in "$T/agb" "$T/agb.svar" 2>&1); W1=$(work_of)
+: >"$T/agb/flag2"
+OUT=$(bash "$SVAR" --in "$T/agb" --again "$W1" "$T/agb.svar" 2>&1); W2=$(work_of)
+ok again_chunk_reruns_after_rerun '[[ $(wc -l <"$T/agb/cntb") -eq 2 ]]'
+OUT=$(bash "$SVAR" --in "$T/agb" --again "$W2" "$T/agb.svar" 2>&1); RC=$?
+ok again_chunk_reused_when_nothing_ran '((RC == 0)) && [[ $(wc -l <"$T/agb/cntb") -eq 2 ]] && field bash:3 "\"reused\":true"'
+cat >"$T/agw.svar" <<'E'
+As t, plz.
+書 = write("w.txt") <<'END'
+同じ中身
+END
+E
+OUT=$(bash "$SVAR" --in "$T/agb" "$T/agw.svar" 2>&1); W1=$(work_of)
+OUT=$(bash "$SVAR" --in "$T/agb" --again "$W1" "$T/agw.svar" 2>&1); RC=$?; W2=$(work_of)
+ok again_write_same_kept '((RC == 0)) && field 書 "\"reused\":true" && field 書 "\"verified\":true"'
+echo 別 >"$T/agb/w.txt"
+OUT=$(bash "$SVAR" --in "$T/agb" --again "$W2" "$T/agw.svar" 2>&1); RC=$?
+ok again_write_rewrites_changed '((RC == 0)) && ! field 書 reused && [[ $(<"$T/agb/w.txt") == 同じ中身 ]]'
+
+# --- |*: 受け手の出力の一行ごとに、同じ命令を並列で走らせる。項目は環境変数と標準入力で渡す ---
+run each --in "$T/site" <<'E'
+As t, plz.
+元 = sh("printf 'b c\\n\\n$HOME\\n*\\n'")
+各 = 元 |* sh("printf '<%s:%s>' \"$SVAR_INDEX\" \"$SVAR_ITEM\"; cat >/dev/null")
+口 = 元 |* sh("cat")
+順 = sh("printf '3\\n1\\n2\\n'")
+並 = 順 |* sh("sleep 0.$SVAR_ITEM; echo $SVAR_ITEM")
+E
+ok each_env '((RC == 0)) && field 各 "\"out\":\"<0:b c>\\n<1:\$HOME>\\n<2:*>\"" && field 各 "\"items\":{\"total\":3,\"ok\":3,\"err\":0"'
+ok each_stdin 'field 口 "\"out\":\"b c\\n\$HOME\\n*\""'
+ok each_input_order 'field 並 "\"out\":\"3\\n1\\n2\""'
+run each_bad <<'E'
+As t, plz.
+元 = sh("printf 'a\\nb\\nc\\n'")
+各 = 元 |* sh("test \"$SVAR_ITEM\" != b")
+無 = sh("true")
+零 = 無 |* sh("echo ran")
+後 = sh("echo {零.out}")
+E
+ok each_item_fails '((RC == 1)) && field 各 "\"state\":\"err\"" && field 各 "\"err\":1" && field 各 "\"item\":\"b\""'
+ok each_zero_skips 'field 零 "\"state\":\"skipped\"" && field 零 "0 個" && field 後 "\"state\":\"skipped\""'
+run each_cap <<'E'
+As t, plz.
+元 = sh("printf 'a\\nb\\nc\\n'")
+各 = 元 |* sh("echo ran-$SVAR_ITEM")
+E
+OUT=$(SVAR_EACH_MAX=2 bash "$SVAR" "$T/each_cap.svar" 2>&1); RC=$?
+ok each_over_cap_runs_none '((RC == 1)) && field 各 "\"state\":\"err\"" && field 各 上限 && field 各 "\"out\":\"\""'
+run each_say <<'E'
+As t, plz.
+元 = sh("echo a")
+各 = 元 |* say("x")
+E
+ok each_needs_runner '((RC == 2)) && has "|*"'
+run each_plan --plan <<'E'
+As t, plz.
+元 = sh("echo a")
+各 = 元 ?|* sh("cat")
+E
+ok plan_each '((RC == 0)) && has "\"each\":\"元\""'
+run each_again --in "$T/site" <<'E'
+As t, plz.
+元 = sh("printf 'p\\nq\\n'")
+@idem("数を数えるファイルに足すだけで、やり直しても困らない") 各 = 元 |* sh("echo x >> n_$SVAR_ITEM; test \"$SVAR_ITEM\" = p || test $(wc -l < n_q) -ge 2").again(2)
+E
+ok each_retries_item '((RC == 0)) && [[ $(wc -l <"$T/site/n_p") -eq 1 && $(wc -l <"$T/site/n_q") -eq 2 ]]'
+
+# --- 長い出力は頭と尻を残す（失敗は尻に出る）・CRLF だけを LF にする（単独の CR は残す） ---
+OUT=$(printf 'As t, plz.\n長 = sh("printf HEAD; printf %%060d 0; printf TAIL")\n' >"$T/clip2.svar"; SVAR_MAX=20 bash "$SVAR" "$T/clip2.svar" 2>&1); RC=$?
+ok truncation_keeps_tail 'field 長 "\"out\":\"HEAD" && field 長 "TAIL\"" && field 長 "\"cut\":48"'
+printf 'As t, plz.\r\n書 = write("cr.bin") <<%sEND%s\r\na\rb\r\nEND\r\n' "'" "'" >"$T/cr.svar"
+OUT=$(bash "$SVAR" --in "$T/site" "$T/cr.svar" 2>&1); RC=$?
+ok load_crlf_only '((RC == 0)) && [[ $(od -An -c "$T/site/cr.bin" | tr -d " \n") == "a\\rb\\n" ]]'
+OUT=$(printf 'cd /tmp\r\necho hi\r\n' | bash "$SVAR" --as t -s 2>&1); RC=$?
+ok s_crlf_normalized '((RC == 0)) && field 命令 "\"out\":\"hi\"" && field 命令 "\"normalized\":\"crlf\"" && ! grep -q "$CR" "$(work_of)/0.cmd"'
+
+# --- @serve: 起こしたままにして、確かめが通ったら先へ進む。終わりに必ず止める（複数のシェルが同時に生きて渡し合う） ---
+run serve --in "$T/site" <<'E'
+As t, plz.
+@serve(sh("test -s beat")) 鼓動 = sh("echo $$ > srv.pid; while :; do date +%s%N > beat; sleep 0.2; done")
+読む = 鼓動.sh("wc -l < srv.pid")
+E
+ok serve_ready_then_dependents '((RC == 0)) && field 鼓動 "\"serving\":true" && [[ $(line_of 読む) =~ \"out\":\"[[:space:]]*1\" ]] && has "起こしておいて、終わりに止めた: 鼓動"'
+sleep 0.4; b1=$(<"$T/site/beat"); sleep 0.6; b2=$(<"$T/site/beat")
+ok serve_stopped_at_end '[[ $b1 == "$b2" ]] && has "\"stopped\":true" && ! kill -0 "$(<"$T/site/srv.pid")" 2>/dev/null'
+kill "$(<"$T/site/srv.pid")" 2>/dev/null
+run serve_dead <<'E'
+As t, plz.
+@serve(sh("false")) 落 = sh("sleep 0.5; exit 5")
+後 = 落?.sh("echo 起きない")
+E
+ok serve_dies_early '((RC == 1)) && field 落 "\"state\":\"err\"" && field 落 起きる前に終わった && field 後 "\"state\":\"skipped\""'
+run serve_slow --in "$T/site" <<'E'
+As t, plz.
+@timeout(1) @serve(sh("false")) 遅 = sh("echo $$ > slow.pid; sleep 30")
+E
+ok serve_never_ready_is_stopped '((RC == 1)) && field 遅 起きなかった && ! kill -0 "$(<"$T/site/slow.pid")" 2>/dev/null'
+kill "$(<"$T/site/slow.pid")" 2>/dev/null
+run serve_say <<'E'
+As t, plz.
+@serve(say("x")) a = sh("sleep 1")
+E
+ok serve_check_must_read '((RC == 2)) && has "@serve"'
+run serve_plan --plan <<'E'
+As t, plz.
+@serve(sh("true")) a = sh("sleep 1")
+E
+ok plan_serve '((RC == 0)) && has "\"serve\":true"'
+
+# --- 独立の検証（ルナ）で見つかった穴。0.8.0 の中で塞いだ ---
+printf 'As t, plz.\necho "[$1]"\n' >"$T/resv.svar"
+OUT=$(bash "$SVAR" "$T/resv.svar" --argv-sha256 2>&1); RC=$?
+ok script_arg_may_look_like_option '((RC == 0)) && field bash:2 "\"out\":\"[--argv-sha256]\""'
+if command -v iconv >/dev/null; then
+  run badutf <<'E'
+As t, plz.
+汚 = sh("printf 'ok\\377\\n'")
+E
+  ok invalid_utf8_marked '((RC == 0)) && field 汚 "\"out\":\"ok\"" && field 汚 "\"invalid_utf8\":true" && [[ $(od -An -tx1 "$(work_of)/0.out" | tr -d " \n") == 6f6bff0a ]]'
+fi
+OUT=$(SVAR_MAX=4 bash "$SVAR" --as t -c "printf '壱🌙abcdefgh弐終'" 2>&1); RC=$?
+ok clip_counts_code_points 'field 命令 "\"chars\":12,\"cut\":8" && field 命令 "\"out\":\"壱🌙\\n" && field 命令 "弐終\""'
+CRC=$'echo a\r\necho b'; OUT=$(bash "$SVAR" --as t -c "$CRC" 2>&1); RC=$?   # CR を作る $'…' は $(…) の外に書く（中に書くと MSYS の bash が CR を落とす・台帳 #16）
+ok c_crlf_normalized '((RC == 0)) && field 命令 "\"normalized\":\"crlf\"" && field 命令 "\"out\":\"a\\nb\""'
+cat >"$T/agm.svar" <<'E'
+As t, plz.
+@idem("数えるだけで、やり直しても困らない") 数 = sh("echo x >> cntm").again(1)
+E
+OUT=$(bash "$SVAR" --in "$T/agb" "$T/agm.svar" 2>&1); W1=$(work_of)
+sed -i 's/again(1)/again(2)/' "$T/agm.svar"
+OUT=$(bash "$SVAR" --in "$T/agb" --again "$W1" "$T/agm.svar" 2>&1); RC=$?
+ok again_sees_mark_change '((RC == 0)) && [[ $(wc -l <"$T/agb/cntm") -eq 2 ]] && ! field 数 reused'
+if [[ ${OSTYPE:-} != msys* && ${OSTYPE:-} != cygwin* ]]; then
+  echo old >"$T/site/w/real.txt"; ln -s real.txt "$T/site/w/link.txt"
+  run wr_link --in "$T/site" <<'E'
+As t, plz.
+a = write("w/link.txt") <<'END'
+new
+END
+E
+  ok write_through_link '[[ -L $T/site/w/link.txt && $(<"$T/site/w/real.txt") == new ]]'
+fi
+# WSL のような限界を作らない: 空白と日本語の入った一時フォルダでも、引数に何が入っていても、仮想 Linux へそのまま届く
+if [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]] && command -v wsl.exe >/dev/null && [[ ${SVAR_TEST_WSL:-1} == 1 ]]; then
+  mkdir -p "$T/sp ace 日本"
+  printf 'As t, plz.\n機 = wsl("printf \\"<%%s>\\" \\"$@\\"; uname -s")\n' >"$T/wslsp.svar"
+  OUT=$(TMPDIR="$T/sp ace 日本" bash "$SVAR" "$T/wslsp.svar" 'a b' '*' '$HOME' 2>&1); RC=$?
+  ok wsl_spaced_tmp_and_args '((RC == 0)) && field 機 "<a b><*><\$HOME>Linux"'
+fi
+
+# --- @serve の点検（L6）: 確かめの後で生きているか・締切・残した子・自分で終わった物・svar が殺された時 ---
+mkdir -p "$T/sv6a" "$T/sv6b" "$T/sv6c" "$T/sv6d" "$T/sv7" "$T/sv8"
+cat >"$T/svd.svar" <<'E'
+As t, plz.
+@timeout(3) @serve(sh("sleep 0.6; true")) svc = sh("sleep 0.1; exit 9")
+after = svc?.sh("echo ran > after_ran")
+E
+OUT=$(bash "$SVAR" --in "$T/sv6a" "$T/svd.svar" 2>&1); RC=$?
+ok serve_dead_during_check '((RC == 1)) && field svc "\"state\":\"err\"" && [[ ! -e $T/sv6a/after_ran ]]'
+cat >"$T/svl.svar" <<'E'
+As t, plz.
+@timeout(1) @serve(sh("sleep 2; true")) svc = sh("echo $BASHPID > late.pid; sleep 30")
+after = svc?.sh("echo ran > late_ran")
+E
+OUT=$(bash "$SVAR" --in "$T/sv6b" "$T/svl.svar" 2>&1); RC=$?
+ok serve_check_within_deadline '((RC == 1)) && field svc "\"state\":\"err\"" && [[ ! -e $T/sv6b/late_ran ]] && ! kill -0 "$(<"$T/sv6b/late.pid")" 2>/dev/null'
+cat >"$T/svo.svar" <<'E'
+As t, plz.
+@serve(sh("false")) svc = sh <<'SH'
+( while [[ ! -e halt ]] && ((SECONDS < 8)); do printf x >>beat_o; sleep 0.1; done ) &
+sleep 0.3
+exit 9
+SH
+E
+OUT=$(bash "$SVAR" --in "$T/sv6c" "$T/svo.svar" 2>&1); RC=$?
+A=$(wc -c <"$T/sv6c/beat_o"); sleep 0.7; B=$(wc -c <"$T/sv6c/beat_o"); touch "$T/sv6c/halt"
+ok serve_orphan_child_stopped '((RC == 1)) && ((A > 0 && A == B))'
+cat >"$T/svx.svar" <<'E'
+As t, plz.
+@serve(sh("test -s up")) svc = sh("echo 1 > up; sleep 0.4")
+late = svc.sh("sleep 1.2; echo done")
+E
+OUT=$(bash "$SVAR" --in "$T/sv6d" "$T/svx.svar" 2>&1); RC=$?
+ok serve_died_later_is_err '((RC == 1)) && has "\"stopped\":false,\"exited\":0" && has "\"svc\":\"err\"" && field late "\"out\":\"done\""'
+cat >"$T/svk.svar" <<'E'
+As t, plz.
+@serve(sh("test -s beat_k")) svc = sh("while [[ ! -e halt ]]; do printf x >> beat_k; sleep 0.1; done")
+hold = svc.sh("echo 1 > holding; for i in $(seq 150); do [[ -e halt ]] && break; sleep 0.1; done")
+E
+bash "$SVAR" --in "$T/sv7" "$T/svk.svar" >/dev/null 2>&1 & SP=$!
+for ((k = 0; k < 100; k++)); do [[ -s $T/sv7/holding ]] && break; sleep 0.1; done
+kill -KILL "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
+sleep 2.5; A=$(wc -c <"$T/sv7/beat_k"); sleep 0.6; B=$(wc -c <"$T/sv7/beat_k"); touch "$T/sv7/halt"
+ok serve_parent_killed '[[ -s $T/sv7/holding ]] && ((A > 0 && A == B))'
+cat >"$T/svt.svar" <<'E'
+As t, plz.
+@serve(sh("test -s beat_t")) svc = sh <<'SH'
+trap '' TERM
+while :; do printf x >> beat_t; sleep 0.1; done
+SH
+hold = svc.sh("echo 1 > holding; for i in $(seq 150); do [[ -e halt ]] && break; sleep 0.1; done")
+E
+bash "$SVAR" --in "$T/sv8" "$T/svt.svar" >/dev/null 2>&1 & SP=$!
+for ((k = 0; k < 100; k++)); do [[ -s $T/sv8/holding ]] && break; sleep 0.1; done
+kill -TERM "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
+A=$(wc -c <"$T/sv8/beat_t"); sleep 0.6; B=$(wc -c <"$T/sv8/beat_t"); touch "$T/sv8/halt"
+ok serve_term_ignoring_child '[[ -s $T/sv8/holding ]] && ((A > 0 && A == B))'
+
+# --- 名乗りの行が無いファイルは、元の道で走る（$0 と BASH_SOURCE が台本自身を指す） ---
+mkdir -p "$T/id"; printf 'marker' >"$T/id/resource"
+printf '%s\n' 'cat "$(dirname -- "${BASH_SOURCE[0]}")/resource"; printf "|%s" "${0##*/}"' >"$T/id/id.sh"
+OUT=$(bash "$SVAR" --as t "$T/id/id.sh" 2>&1); RC=$?
+ok pure_runs_from_its_path '((RC == 0)) && field bash:1 "\"out\":\"marker|id.sh\""'
+OUT=$(cd "$T/id" && bash "$SVAR" --as t --in "$T" id.sh 2>&1); RC=$?
+ok pure_path_with_in '((RC == 0)) && field bash:1 "\"out\":\"marker|id.sh\""'
+printf 'printf "%%s" "${0##*/}"\r\necho\r\n' >"$T/id/crlf.sh"
+OUT=$(bash "$SVAR" --as t "$T/id/crlf.sh" 2>&1); RC=$?
+ok pure_crlf_runs_a_copy '((RC == 0)) && field bash:1 "\"state\":\"ok\"" && ! field bash:1 "crlf.sh"'
+
+# --- README の最初の例は、このまま走る ---
+mkdir -p "$T/exs"
+OUT=$(bash "$SVAR" --in "$T/exs" "$HERE/examples/superset.svar" 2>&1); RC=$?
+ok example_superset '((RC == 0)) && field sizes "alpha has 5 letters\\nbeta has 4 letters\\ngamma has 5 letters" && field page "\"verified\":true" && has "\"name\":\"ticker\",\"stopped\":true" && field bash:30 "\"out\":\"3\\nbuilt on "'
+
+source "$HERE/tests/l6-review.sh"
+
+# --- 一行の口（bash -c の代わり）: 受け取りが壊れていたら一字も走らせない ---
+OUT=$(bash "$SVAR" --as t -c 'echo hi' 2>&1); RC=$?
+ok c_runs '((RC == 0)) && field 命令 "\"out\":\"hi\""'
+OUT=$(bash "$SVAR" --as t -c 'echo {x.out}' 2>&1); RC=$?
+ok c_raw_no_interp '((RC == 0)) && field 命令 "{x.out}"'
+OUT=$(bash "$SVAR" --as t --len 999 -c "touch $T/c_len_ran" 2>&1); RC=$?
+ok c_len_refuses '((RC == 4)) && [[ ! -e $T/c_len_ran ]] && has "受け取ったのは"'
+c="echo 指紋"; h=$(printf '%s' "$c" | sha256sum)
+OUT=$(bash "$SVAR" --as t --sha256 "${h%% *}" -c "$c" 2>&1); RC=$?
+ok c_sha_ok '((RC == 0)) && field 命令 "\"out\":\"指紋\""'
+OUT=$(bash "$SVAR" --as t --sha256 "${h%% *}" -c "$c; touch $T/c_sha_ran" 2>&1); RC=$?
+ok c_sha_refuses '((RC == 4)) && [[ ! -e $T/c_sha_ran ]]'
+OUT=$(bash "$SVAR" --as t -c "touch $T/c_split_ran" 第二行 2>&1); RC=$?
+ok c_split_refuses '((RC == 4)) && [[ ! -e $T/c_split_ran ]] && has "args_after\":1"'
+OUT=$(bash "$SVAR" -c 'echo x' 2>&1); RC=$?
+ok c_needs_actor '((RC == 2)) && has 名乗り'
+OUT=$(printf 'printf %%s %s | wc -c\necho 二行目' "$long2" | bash "$SVAR" --as t -s 2>&1); RC=$?
+ok s_stdin_long '((RC == 0)) && has "40000\\n二行目"'
+OUT=$(printf 'touch %s/s_nul_ran\0echo x' "$T" | bash "$SVAR" --as t -s 2>&1); RC=$?
+ok s_nul_refuses '((RC == 4)) && [[ ! -e $T/s_nul_ran ]] && has NUL'
+OUT=$(bash "$SVAR" --as t --expect passed -c 'echo 3 failed' 2>&1); RC=$?
+ok c_expect '((RC == 1)) && has "@expect"'
+
+# --- 引数の並びの指紋（--argv-sha256）: どの機体でも ---
+asha() { local h; h=$(printf '%s\0' "$@" | sha256sum); printf '%s' "${h%% *}"; }
+a=(--as t -c 'echo 並び')
+OUT=$(bash "$SVAR" --argv-sha256 "$(asha "${a[@]}")" "${a[@]}" 2>&1); RC=$?
+ok argv_sha_ok '((RC == 0)) && field 命令 "\"out\":\"並び\""'
+OUT=$(bash "$SVAR" --argv-sha256 "$(asha "${a[@]}")" --as t -c "touch $T/argv_bad_ran" 2>&1); RC=$?
+ok argv_sha_refuses '((RC == 4)) && [[ ! -e $T/argv_bad_ran ]] && has "\"argv_sha256\":"'
+b=(-c "touch $T/argv_nf_ran")
+OUT=$(bash "$SVAR" --as t --argv-sha256 "$(asha "${b[@]}")" "${b[@]}" 2>&1); RC=$?
+ok argv_sha_not_first_refuses '((RC == 4)) && [[ ! -e $T/argv_nf_ran ]] && has 先頭に無い'
+OUT=$(bash "$SVAR" --argv-sha256 xyz --as t -c 'echo x' 2>&1); RC=$?
+ok argv_sha_malformed '((RC == 2)) && has 十六進'
+printf 'As t, plz.\n記 = sh("echo 記術")\n' >"$T/argsha.svar"
+OUT=$(bash "$SVAR" --argv-sha256 "$(asha "$T/argsha.svar")" "$T/argsha.svar" 2>&1); RC=$?
+ok argv_sha_file_mode '((RC == 0)) && field 記 "\"out\":\"記術\""'
+OUT=$(printf 'echo 標準入力' | bash "$SVAR" --argv-sha256 "$(asha --as t -s)" --as t -s 2>&1); RC=$?
+ok argv_sha_stdin '((RC == 0)) && field 命令 "\"out\":\"標準入力\""'
+
+# --- 本物の境目の柵: Windows のネイティブの親から MSYS の bash へ渡す ---
+# 親ごとに包み方が違う（tests/native/driver.*）。穴が開いていれば「開いている」と「svar が走らせない」を見る。
+# その親で穴が開かない物は「この親では起きない」と書いて飛ばし、svar が走らせることだけを見る。
+PARENTS=() NOUT=''
+NATIVE_HOLES=(brace star bs bs2 newline quote at)  # 展開{}・展開*・\・\\・改行・引用符・@ の差し込み
+nv() { local l; while IFS= read -r l; do [[ $l == "$1="* ]] && { printf '%s' "${l#*=}"; return; }; done <<<"$NOUT"; }
+native_fences() { # native_fences 親の名 標準入力の柵もあるか(0/1) — $NOUT の鍵を照らす
+  local p=$1 hs=$2 h raw
+  for h in "${NATIVE_HOLES[@]}"; do
+    raw=$(nv "raw_$h")
+    if [[ $raw == altered* ]]; then
+      OUT="raw_$h=$raw"; ok "native_${p}_${h}_open" 'true'
+      OUT="sv_$h=$(nv "sv_$h") sv_${h}_h=$(nv "sv_${h}_h")"
+      ok "native_${p}_${h}_refused" '[[ $(nv "sv_$h") == 4 && $(nv "sv_${h}_h") == 4 ]]'
+    elif [[ $raw == intact* ]]; then
+      ((SKIP++)); SKIPNOTE+=("$p の $h は起きない")
+      OUT="sv_$h=$(nv "sv_$h") sv_${h}_h=$(nv "sv_${h}_h")"
+      ok "native_${p}_${h}_intact_runs" '[[ $(nv "sv_$h") == 4 && $(nv "sv_${h}_h") != 4 ]]'
+    else
+      OUT="raw_$h が読めない: $NOUT"; ok "native_${p}_${h}_open" 'false'
+    fi
+  done
+  OUT=$NOUT
+  ok "native_${p}_ok_hash" '[[ $(nv sv_ok_h) == 0 && $(nv sv_ok_h_hi) == 1 ]]'
+  ok "native_${p}_nohash_refused" '[[ $(nv sv_ok) == 4 ]]'
+  ok "native_${p}_hop_refused" '[[ $(nv sv_hop) == 4 && $(nv sv_hop_h) == 0 ]]'
+  ok "native_${p}_len_hash_refused" '[[ $(nv sv_len_h) == 4 ]]'
+  ((hs)) && ok "native_${p}_stdin_hash" '[[ $(nv sv_s) == 4 && $(nv sv_s_h) == 0 && $(nv sv_s_h_intact) == 1 ]]'
+  return 0
+}
+skip_parent() { SKIP=$((SKIP + $2)); SKIPNOTE+=("$1 が無い（$2 本）"); }
+find_cmd() { # find_cmd 確かめの式 候補… — ストアの殻のように返らない物があるので、短い上限で本物かを確かめる
+  local probe=$1 c; shift
+  for c in "$@"; do
+    [[ -n $c ]] && command -v "$c" >/dev/null || continue
+    [[ $(timeout 15 "$c" "${probe%% *}" "${probe#* }" 2>/dev/null | tr -d '\r') == win32 ]] && { printf '%s' "$c"; return 0; }
+  done
+  return 1
+}
+if [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]]; then
+  # 模擬（MSYS→MSYS）: 照らす手の無い -c は上限ちょうどを走らせない・MSYS の親からは指紋が要らない
+  OUT=$(bash "$SVAR" --as t -c "$(printf 'x%.0s' {1..8186})" 2>&1); RC=$?
+  ok c_edge_refuses '((RC == 4)) && has 見分けられない'
+  OUT=$(bash "$SVAR" --as t -c "$(printf 'あ%.0s' {1..3000}); touch $T/c_ja_ran" 2>&1); RC=$?
+  ok c_ja_refuses '((RC == 4)) && [[ ! -e $T/c_ja_ran ]]'
+  OUT=$(bash "$SVAR" --as t -c 'echo 親' 2>&1); RC=$?
+  ok msys_parent_needs_no_hash '((RC == 0)) && field 命令 "\"out\":\"親\""'
+  if [[ ${SVAR_TEST_NATIVE:-1} == 1 ]]; then
+    mkdir -p "$T/native/g" "$T/native/actor"; : >"$T/native/g/failed.log"; printf Raphael >"$T/native/actor/note"
+    NARGS=("$(cygpath -w "$(command -v bash)")" "$(cygpath -m "$SVAR")" "$(cygpath -m "$HERE/tests/native/probe.sh")" \
+      "$(cygpath -m "$T/native")" "$(cygpath -w "$(command -v timeout)")")
+    if command -v powershell.exe >/dev/null && [[ ${SVAR_TEST_PARENTS:-ps py node} == *ps* ]]; then
+      ps=$T/native_len.ps1
+      { printf '$b = %s\n' "'$(cygpath -w "$(command -v bash)")'"
+        printf '$s = %s\n' "'$(cygpath -m "$SVAR")'"
+        printf '$t = %s\n' "'$(cygpath -m "$T")'"
+        printf '%s\n' '$cmd = "echo START " + ("a" * 9000) + " ; touch $t/native_end"' \
+          '$n = [Text.Encoding]::UTF8.GetByteCount($cmd)' \
+          '& $b -c $cmd | Out-Null; "bash_c=$LASTEXITCODE"' \
+          '& $b $s --as ps --len $n -c $cmd | Out-Null; "svar_len=$LASTEXITCODE"' \
+          '& $b $s --as ps -c $cmd | Out-Null; "svar_nolen=$LASTEXITCODE"'; } >"$ps"
+      OUT=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ps")" 2>&1 | tr -d '\r')
+      ok native_bash_c_silently_cut 'has "bash_c=0" && [[ ! -e $T/native_end ]]'
+      ok native_svar_len_refuses 'has "svar_len=4"'
+      ok native_svar_nolen_refuses 'has "svar_nolen=4"'
+      NOUT=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$HERE/tests/native/driver.ps1")" "${NARGS[@]}" 2>&1 | tr -d '\r')
+      PARENTS+=("PowerShell $(nv ps_version)"); native_fences ps 0
+    else skip_parent PowerShell 21; fi
+    if [[ ${SVAR_TEST_PARENTS:-ps py node} == *py* ]] && pyx=$(find_cmd '-c import sys;print(sys.platform)' ${SVAR_TEST_PYTHON:-} py python); then
+      NOUT=$("$pyx" "$(cygpath -w "$HERE/tests/native/driver.py")" "${NARGS[@]}" 2>&1 | tr -d '\r')
+      PARENTS+=("Python $(nv py_version)"); native_fences py 1
+    else skip_parent Python 19; fi
+    if [[ ${SVAR_TEST_PARENTS:-ps py node} == *node* ]] && ndx=$(find_cmd '-e process.stdout.write(process.platform)' ${SVAR_TEST_NODE:-} node); then
+      NOUT=$("$ndx" "$(cygpath -w "$HERE/tests/native/driver.js")" "${NARGS[@]}" 2>&1 | tr -d '\r')
+      PARENTS+=("Node $(nv node_version)"); native_fences node 1
+    else skip_parent Node 19; fi
+  else
+    skip_parent 'ネイティブの親（SVAR_TEST_NATIVE=0）' 59
+  fi
+fi
+
+printf '\n%s 通過 / %s 失敗 / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
+((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
+((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"
+((FAIL == 0)) || { printf '落ちた: %s\n' "${FAILED[*]}"; exit 1; }

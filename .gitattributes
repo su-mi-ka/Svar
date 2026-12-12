@@ -1,0 +1,4 @@
+bin/svar text eol=lf
+*.sh text eol=lf
+*.svar text eol=lf
+*.pdf binary

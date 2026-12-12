@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# 柵が本当に効くかを見る。bin/svar を一か所ずつ壊した写しを作り、tests/test.sh が赤になるかを数える。
+# 置き換えが当たらなかった写しは「壊せなかった」と出し、緑にも赤にも数えない（最後に終了 1）。
+#   bash tests/mutate.sh            # 全部
+#   SVAR_MUT="no_pure no_in" bash tests/mutate.sh   # 選んだ物だけ
+set -u
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+M=$(mktemp -d "${TMPDIR:-/tmp}/svarmut.XXXXXX")
+declare -A WHY=(
+  [read_unbounded]='read readiness check ignores deadline'
+  [one_shot_original]='read a one-shot script twice'
+  [pure_reuse]='reuse a plain script without its identity'
+  [timeout_no_kill]='readiness check ignores TERM and survives'
+  [no_parallel]='run independent steps serially'
+  [wsl_argv]='wsl へ中身を引数で渡す（境目の穴へ戻す。WSL の柵が走らない機体では緑が正しい）'
+  [sh_argv]='sh へ中身を bash -c の引数で渡す（境目は通らないが、@strict の前置きはファイルにしか書かないので赤になる）'
+  [no_expect]='@expect を見ない'
+  [no_verify]='@verify の読み戻しの失敗を ok にする'
+  [no_guard]='?. を見ない'
+  [space_class]='空白を [[:space:]] に戻す（MSYS の C ロケールでだけ崩れる。Linux では緑が正しい）'
+  [timeout_ok]='時間切れを ok にする'
+  [no_len]='--len を照らさない'
+  [no_split]='-c の後ろに届いた引数を見ない'
+  [no_edge]='照らす手の無い -c の上限ちょうどを見ない（Windows でだけ効く線。Linux では緑が正しい）'
+  [no_sha]='--sha256 を照らさない'
+  [no_argv_sha]='--argv-sha256 の指紋を照らさない'
+  [no_stray]='先頭に無い --argv-sha256 を見ない'
+  [no_native]='ネイティブの親を見分けない（Windows でだけ効く線。Linux では緑が正しい）'
+  [no_hop]='timeout.exe などを一つ挟んだネイティブの親を見ない（Windows でだけ効く線。Linux では緑が正しい）'
+  [block_interp]="<<'END' の塊にも {名.out} を埋める（一字も変えないはずの塊を変える）"
+  [block_trim]='塊の行の頭の空白を落とす'
+  [no_pipe]='| の受け手の出力を標準入力へ渡さない'
+  [no_strict]='@strict を効かせない'
+  [no_reason]='許しの印の理由の長さを見ない（rye-fences: 理由の無い許しは、外した柵と同じ）'
+  [no_empty]='中身の無い命令に ok と言わせる（rye-fences: 一度も走らない柵）'
+  [no_pure]='名乗りの行が無いファイルの中でも svar の文を探す（素の bash の台本を読み替える）'
+  [no_open]='ヒアドキュメントや引用の途中かを見ない（bash の字を svar の文として読む）'
+  [no_cont]='行末の \ の継続を見ない'
+  [no_barrier]='素の bash の塊の後ろの行を、塊を待たせずに走らせる（書いた順を守らない）'
+  [no_pad]='塊の前を空の行で埋めない（bash の行番号が元の記術とずれる）'
+  [no_args]='記術の後ろの引数を bash へ渡さない'
+  [actor_any]='--as と記術の名乗りが食い違っても通す'
+  [no_in]='@in / --in の場所へ入らない'
+  [write_corrupt]='write が中身を欠けて書く（読み戻しが気づいて err になる）'
+  [write_blind]='write が中身を欠けて書き、読み戻しも見ない'
+  [serve_norecheck]='@serve の確かめが通った後に、起こした物が生きているかを見直さない'
+  [serve_probe_late]='@serve の確かめを、締切の残り時間で切らない'
+  [serve_orphan]='@serve で起こした物が先に終わった時に、残した子を止めない'
+  [serve_noguard]='svar が殺された時の見張りを置かない'
+  [serve_nokill]='止める時に、TERM を無視する物を KILL しない'
+  [serve_died_ok]='@serve で起こした物が終わりまでに自分で終わっていても、止めたと言う'
+  [pure_copy]='名乗りの行が無いファイルを、元の道ではなく写しで走らせる（$0 と BASH_SOURCE が変わる）'
+  [pure_rel]='--in がある時に、元の道を絶対の道にしない'
+  [wpath_c]='cygpath を C のロケールのまま呼ぶ（Windows でだけ、日本語の道が落ちる。Linux では緑が正しい）'
+  [path_raw]='{名.path} を読む側から開ける形にしない（Windows の py でだけ崩れる。Linux では緑が正しい）'
+  [again_all]='--again で、前に ok だった行も走らせ直す'
+  [again_resend]='--again で、送ったまで（unknown）の行を @idem 無しで送り直す'
+  [again_chunk]='--again で、前の行が走り直しても、素の bash の塊を使い回す'
+  [again_write]='--again で、書く先の中身が変わっていても書き直さない'
+  [each_noenv]='|* で SVAR_ITEM を渡さない'
+  [each_zero_ok]='|* の項目が 0 個でも ok と言う'
+  [each_nocap]='|* の上限を見ない'
+  [no_crlf]='一行の口が行末の CRLF を直さない'
+  [cr_all]='記術の読み込みで、単独の CR まで消す'
+  [clip_head]='長い出力の尻を落とす'
+  [clip_units]='長さを bash の ${#v} で数える（Windows でだけ、絵文字を 2 と数える。Linux では緑が正しい）'
+  [utf8_raw]='UTF-8 として読めないバイトを、そのまま声の JSON へ出す'
+  [serve_nostop]='@serve で起こした物を、終わりに止めない'
+  [serve_blind]='@serve の確かめを見ずに「起きた」と言う'
+  [again_tpl]='--again が .again の回数の変更を見落とす'
+  [arr_copy]='引数を local a=("$@") で写す（Git Bash でだけ、要素の中の CR が落ちる。台帳 #15。Linux では緑が正しい）'
+  [no_link]='書く先がリンクでも、リンクごと置き換える（リンクを作れる機体でだけ赤になる。Windows では緑が正しい）'
+  [missing_translation_fallback]='英訳が無い鍵を、日本語に黙って戻す'
+)
+swap() { # swap ファイル 元の字 新しい字 — 正規表現を使わずに、最初の一か所を置き換える。当たらなければ 1
+  local s; s=$(cat "$1"; printf x); s=${s%x}
+  [[ $s == *"$2"* ]] || return 1
+  printf '%s' "${s/"$2"/"$3"}" >"$1"
+}
+swap_all() { # 当たる所を全部
+  local s; s=$(cat "$1"; printf x); s=${s%x}
+  [[ $s == *"$2"* ]] || return 1
+  printf '%s' "${s//"$2"/"$3"}" >"$1"
+}
+mut() { # mut 名 — 壊した写しを $M/名 に作る
+  local f=$M/$1; cp "$HERE/bin/svar" "$f"
+  case $1 in
+    wsl_argv) swap "$f" 'runner=(wsl.exe ${SVAR_WSL_DISTRO:+-d "$SVAR_WSL_DISTRO"} -e bash "$lp" "${SARGS[@]}"); shown=$lp' 'runner=(wsl.exe -- bash -c "$arg"); shown=$lp' ;;
+    sh_argv) sed -i 's|local runner=(bash "$P.cmd") shown=$P.cmd|local runner=(bash -c "$arg") shown=$P.cmd|' "$f" ;;
+    no_expect) sed -i 's|if \[\[ -n ${EXPR\[i\]} \]\] \&\& ! grep|if false \&\& ! grep|' "$f" ;;
+    no_verify) sed -i 's|if \[\[ $(<"$P.v.code") == 0 \]\]; then|if true; then|' "$f" ;;
+    no_guard) sed -i 's|if ((COND\[i\])) \&\& \[\[|if false \&\& [[|' "$f" ;;
+    space_class) sed -i "s|^SP=\$' \\\\t'|SP='[:space:]'|" "$f" ;;
+    no_len) swap "$f" '((len == RECV_BYTES)) || refuse' 'true || refuse' ;;
+    no_split) swap "$f" '((RECV_EXTRA)) && refuse' 'false && refuse' ;;
+    no_edge) swap "$f" '((RECV_BYTES >= 8185)) && refuse' 'false && refuse' ;;
+    no_sha) swap "$f" '[[ $got == "$sha" ]] || refuse' 'true || refuse' ;;
+    no_argv_sha) swap "$f" '[[ $got == "$want" ]] || refuse' 'true || refuse' ;;
+    no_stray) swap_all "$f" '      --argv-sha256) RECV_JSON=' '      --argv-sha256-off) RECV_JSON=' ;;
+    no_native) sed -i 's|^native_parent() {$|native_parent() { return 1|' "$f" ;;
+    no_hop) sed -i 's|^  \[\[ $pp == 1 \]\]$|  false|' "$f" ;;
+    timeout_ok) swap "$f" 'msg rt_timeout; JST=unknown' 'msg rt_timeout; JST=ok' ;;
+    block_interp) sed -i 's|skip_ws; read_block "$d"; C_VERB=$q|skip_ws; read_block "$d"; C_VERB=0|' "$f" ;;
+    block_trim) sed -i 's|if ((n++)); then body+=$'"'"'\\n'"'"'$l; else body=$l; fi|if ((n++)); then body+=$'"'"'\\n'"'"'$t; else body=$t; fi|' "$f" ;;
+    no_pipe) sed -i 's|((PIPE\[i\])) \&\& inp=$W/$r.out|((PIPE[i])) \&\& inp=/dev/null|' "$f" ;;
+    no_strict) sed -i 's|if ((strict)); then printf|if false; then printf|' "$f" ;;
+    no_reason) sed -i 's|((n >= 10)) \|\| fail2|true \|\| fail2|' "$f" ;;
+    no_empty) sed -i 's|^empty_cmd() {$|empty_cmd() { return 1|' "$f" ;;
+    no_pure) swap "$f" $'      break\n    fi\n    if is_stmt' $'      BTXT=\'\' BTL=0 PURE_ORIG=\'\'\n    fi\n    if is_stmt' ;;
+    no_open) swap "$f" '[[ ! $e =~ $RE_OPEN ]]' 'true' ;;
+    no_cont) swap "$f" '((${#t} % 2)) && return 1' ':' ;;
+    no_barrier) swap "$f" 'FLOOR=$((w + 1)) LASTBARE=$i' 'LASTBARE=$i' ;;
+    no_pad) swap "$f" 'cmd=${pad// /$'"'"'\n'"'"'}$cmd' ':' ;;
+    no_args) swap "$f" '[[ $kind == sh || $kind == wsl ]] && runner+=("${SARGS[@]}")' ':' ;;
+    actor_any) swap "$f" '[[ -z $ACTOR || $ACTOR == "${BASH_REMATCH[1]}" ]] || fail2' 'true || fail2' ;;
+    no_in) swap_all "$f" '[[ -z $dir ]] || cd -- "$dir" || exit 126' 'true' ;;
+    write_corrupt) swap "$f" 'cat <"$inp" >"$tmp" ||' 'head -c 1 <"$inp" >"$tmp" ||' ;;
+    write_blind) swap "$f" 'cat <"$inp" >"$tmp" ||' 'head -c 1 <"$inp" >"$tmp" ||' && swap "$f" 'if [[ -z $a || $a != "$b" ]]; then' 'if false; then' ;;
+    serve_norecheck) swap "$f" 'if [[ -e $P.code ]]; then' 'if false; then' ;;
+    serve_probe_late) swap "$f" '"${NAME[i]}:serve" "$ptmo" /dev/null' '"${NAME[i]}:serve" 10 /dev/null' ;;
+    serve_orphan) swap_all "$f" 'EST=err EREASON=$MSG; stop_one "$i"; return' 'EST=err EREASON=$MSG; rm -f "$P.pid"; return' ;;
+    serve_noguard) swap "$f" '  guard_service "$pid"' '  :' ;;
+    serve_nokill) swap "$f" '  kill -KILL -- "-$pid" 2>/dev/null' '  :' ;;
+    serve_died_ok) swap "$f" '[[ -s $W/$i.code ]] && died=' 'false && died=' ;;
+    pure_copy) swap "$f" '[[ $kind == sh && -n $PURE_ORIG ]] && runner=' 'false && runner=' ;;
+    pure_rel) swap "$f" '&& PURE_ORIG=$PWD/$PURE_ORIG' '&& :' ;;
+    wpath_c) swap "$f" 'wpath() { LC_ALL=C.UTF-8 cygpath' 'wpath() { cygpath' ;;
+    path_raw) swap "$f" 'py|node) _pf=$(wpath "$2") ;;' 'py|node) : ;;' ;;
+    again_all) swap "$f" '  same_work "$i" || return 0' '  return 0' ;;
+    again_resend) swap "$f" 'elif ((IDEM[i])); then' 'elif true; then' ;;
+    again_chunk) swap "$f" 'for ((k = 0; k < i; k++)); do [[ -f $W/$k.reused ]] || return 1; done' ':' ;;
+    again_write) swap "$f" '[[ -n ${a%% *} && ${a%% *} == "${b%% *}" ]] || return 0' ':' ;;
+    each_noenv) swap "$f" 'export SVAR_ITEM=$5 SVAR_INDEX=$6' 'export SVAR_INDEX=$6' ;;
+    each_zero_ok) swap "$f" 'msg rt_no_items "${NAME[r]}"; EST=skipped' 'msg rt_no_items "${NAME[r]}"; EST=ok' ;;
+    each_nocap) swap "$f" 'if ((n > SVAR_EACH_MAX)); then' 'if false; then' ;;
+    no_crlf) swap "$f" 'if [[ $cmd == *$'"'"'\r\n'"'"'* ]]; then cmd=' 'if false; then cmd=' ;;
+    cr_all) swap "$f" 'text=${text//$'"'"'\r\n'"'"'/$'"'"'\n'"'"'}' 'text=${text//$'"'"'\r'"'"'/}' ;;
+    clip_head) swap "$f" 'v="$a"$'"'"'\n'"'"'"$MSG"$'"'"'\n'"'"'"$b"' 'v=$a' ;;
+    clip_units) swap "$f" 'cp_count n "$v"' 'local LC_ALL=C.UTF-8; n=${#v}' ;;
+    utf8_raw) swap "$f" 'if ((HAVE_ICONV)) && [[' 'if false && [[' ;;
+    serve_nostop) swap "$f" $'  pid=$(<"$P.pid"); rm -f "$P.pid"\n' $'  rm -f "$P.pid"; return 0\n' ;;
+    serve_blind) swap "$f" 'if [[ $(<"$P.s.code") == 0 ]]; then' 'if true; then' ;;
+    again_tpl) swap "$f" '"${AGAIN[i]}" "${ARAW[i]}" "${VRAW[i]}"' '"${ARAW[i]}" "${VRAW[i]}"' ;;
+    arr_copy) swap "$f" '        one_line "$@" ;;' '        local all=("$@"); one_line "${all[@]}" ;;' ;;
+    no_link) swap "$f" 'if [[ -L $arg ]]; then dst=' 'if false; then dst=' ;;
+    missing_translation_fallback) swap "$f" '[[ -v messages[$key] ]] || catalog_failure "$key"' \
+      '[[ -v messages[$key] ]] || { [[ -v MSG_JA[$key] ]] || catalog_failure "$key"; printf -v MSG "${MSG_JA[$key]}" "$@"; return; }' ;;
+    read_unbounded) swap "$f" 'reader=(timeout -k 1 "$tmo" "${reader[@]}")' 'reader=("${reader[@]}")' ;;
+    one_shot_original) swap "$f" '$1 != - && -f $1' '$1 != -' ;;
+    pure_reuse) swap "$f" '[[ -n $PURE_ORIG ]] && return 0' ':' ;;
+    timeout_no_kill) swap_all "$f" 'timeout -k 1 "$tmo"' 'timeout "$tmo"' ;;
+    no_parallel) swap "$f" 'SVAR_PAR=${SVAR_PAR:-16}' 'SVAR_PAR=1' ;;
+    *) echo "知らない壊し方: $1"; return 1 ;;
+  esac || { echo "壊せなかった（置き換えが当たらない）: $1"; return 1; }
+  cmp -s "$HERE/bin/svar" "$f" && { echo "壊せなかった（置き換えが当たらない）: $1"; return 1; }
+  bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
+  return 0
+}
+ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel'
+red=0 green=0 miss=0 MISSED=() GREEN=()
+for k in ${SVAR_MUT:-$ALL}; do
+  mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }
+  log=$M/$k.log
+  suite=$HERE/tests/test.sh; [[ $k == serve_orphan ]] && suite=$HERE/tests/service-cleanup.sh
+  SVAR_FAIL_FAST=1 SVAR=$M/$k timeout 240 bash "$suite" >"$log" 2>&1; rc=$?
+  if ((rc == 1)) && grep -q '^落ちた:' "$log"; then
+    ((red++)); printf '赤 %s\n' "$k"
+  elif ((rc == 0)); then
+    ((green++)); GREEN+=("$k"); printf '緑 %s\n' "$k"
+  else
+    ((miss++)); MISSED+=("$k"); printf '検査不成立 %s exit=%s log=%s\n' "$k" "$rc" "$log"
+  fi
+done
+printf '\n壊した %s 通りのうち 赤 %s / 緑 %s / 壊せなかった %s（%s）\n' "$((red + green + miss))" "$red" "$green" "$miss" "$(bash --version | head -1)"
+((green)) && printf '緑: %s\n' "${GREEN[*]}"
+unexpected=0
+for k in "${GREEN[@]}"; do
+  case "${OSTYPE:-}:$k" in
+    msys*:no_link|cygwin*:no_link) ;;
+    linux*:wsl_argv|linux*:space_class|linux*:no_edge|linux*:no_native|linux*:no_hop|linux*:path_raw|linux*:clip_units|linux*:arr_copy|linux*:wpath_c) ;;
+    *) printf 'UNEXPECTED SURVIVOR %s\n' "$k"; unexpected=1 ;;
+  esac
+done
+((unexpected == 0)) || exit 1
+((miss == 0)) || { printf '壊せなかった: %s\n' "${MISSED[*]}"; exit 1; }
+
+exit 0

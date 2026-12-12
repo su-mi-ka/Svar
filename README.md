@@ -1,0 +1,520 @@
+# svar
+
+**Seraph's Voice, Again, Reply.**
+
+svar is a shell language for AI agents. It extends Bash with named steps, dependencies and observed outcomes. Plain Bash files can run through it;
+section 2 defines the compatibility limits. One Bash 5 file runs it on Linux and Windows (Git Bash) alike. No Python, no Node, no daemon.
+
+An agent types shell faster than it can check what it typed. svar moves the checks out of the agent's attention and
+into the language:
+
+- **Every step has a name and one of four states**: `ok`, `err`, `unknown`, `skipped`. Success and failure never share a shape.
+- **Sent is not done.** A step whose declared read-back fails is `unknown`, and the last line of output says so.
+- **The language writes the reply.** The final line states what may be called done, from observation. The agent repeats it; it does not compose it.
+- **svar declarations are checked before execution.** An unknown call, an unknown mark, a name that does not exist yet, an unterminated string or an empty command stops the script before its first line runs.
+- **Text is never an argument.** Commands, blocks and data travel in files and pipes, so length, newlines, quotes and globbing cannot change them on the way.
+- **Independent steps run together.** Lines that do not read each other start in the same wave, `|*` fans one step out over the lines of an earlier output, and `@serve` keeps a process alive for later steps and manages its process group until the run ends.
+- **A second run can reuse prior results.** `--again` keeps what was verified, re-checks what was only sent, and runs only what has to run.
+
+The name follows bash (Bourne-Again SHell). *svar* is Swedish and Norwegian for "answer".
+
+This document specifies svar 0.8.0 (`bin/svar`).
+日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
+
+## Contents
+
+1. [Try it](#1-try-it)
+2. [Bash compatibility](#2-bash-compatibility)
+3. [Statements](#3-statements)
+4. [Running](#4-running)
+5. [Output](#5-output)
+6. [Exit codes](#6-exit-codes)
+7. [One command in place of `bash -c`](#7-one-command-in-place-of-bash--c)
+8. [Environment variables](#8-environment-variables)
+9. [What the language closes](#9-what-the-language-closes)
+10. [Platforms](#10-platforms)
+11. [Fences (tests)](#11-fences-tests)
+12. [Ideas it stands on](#12-ideas-it-stands-on)
+13. [History](#13-history)
+
+## 1. Try it
+
+```
+bin/svar examples/superset.svar               # run
+bin/svar --plan examples/superset.svar        # do not run: show waves, waits and effects
+bin/svar --as me build.sh arg1 arg2           # any bash script, unchanged
+bin/svar --as me -s < command.sh              # one command, in place of bash -c (section 7)
+bin/svar --again /tmp/svar.XXXXXX script.svar # continue an earlier run (section 4.8)
+bin/svar --help
+bin/svar --version
+```
+
+If `bin/svar` has no execute bit, call it as `bash bin/svar ...`. It needs bash 5 or later and coreutils
+(`mktemp`, `sha256sum`, `timeout`, `sed`, `grep`, `cmp`). `iconv` is used when present.
+
+`examples/superset.svar` (the fence `example_superset` runs this file as it is):
+
+```
+#!svar
+As Raphael, plz.
+
+# 1. Plain bash stays bash. These lines run as one chunk (one bash process), in order.
+set -eu
+mkdir -p site
+printf 'alpha\nbeta\ngamma\n' > site/names.txt
+
+# 2. svar statements are named and observed. Lines that read nothing from each other start together.
+names = read("site/names.txt")
+host = sh("uname -s")
+
+# 3. write: temp file, rename, then read the bytes back (sha256) before the line may say ok.
+page = write("site/index.txt") <<END
+built on {host.out}
+END
+
+# 4. |* runs the block once per line of the receiver's output, in parallel, in input order.
+sizes = names |* sh <<'END'
+printf '%s has %s letters\n' "$SVAR_ITEM" "${#SVAR_ITEM}"
+END
+
+# 5. @serve keeps a process alive for the later lines and always stops it at the end.
+@serve(sh("test -s site/beat")) ticker = sh <<'END'
+while :; do date +%s > site/beat; sleep 1; done
+END
+heard = ticker.read("site/beat")
+
+# 6. Bash again. A chunk waits for everything above it; everything below waits for it.
+wc -l < site/names.txt
+cat site/index.txt
+```
+
+Its last line of output (the reply):
+
+The reply lists all eight completed steps and ticker's shutdown. The full JSONL also carries platform values,
+paths and timestamps; see the example itself and docs/VALIDATION.md for the executable test.
+
+## 2. Bash compatibility
+
+svar executes Bash and reports what happened. What it adds is a small set of statement forms that bash does
+not have a meaning for.
+
+**A file without an actor line is bash.** If the first statement of the file is not `As NAME, plz.`, svar does not
+look for svar statements in it. The whole file goes to Bash as one chunk. An LF regular file runs from its original path, preserving $0 and BASH_SOURCE. Name the actor
+with `--as NAME` or `SVAR_AS`; without an actor nothing runs (exit 2).
+
+**In a file with an actor line, every line that is not a svar statement is bash.** Consecutive bash lines form one
+chunk. A chunk:
+
+- runs as one bash process, named `bash:<number of its first line>`;
+- is padded with empty lines in front, so `$LINENO` and bash's error messages show the line numbers of the file;
+- waits for every line above it, and every line below waits for it. Around bash, the written order holds.
+
+**Exactly these lines are svar statements:**
+
+| Form | Example |
+|---|---|
+| `name = call(` | `host = sh("uname -s")` |
+| `name = receiver OP call(` where OP is `.` `?.` `\|` `?\|` `\|*` `?\|*` | `count = names \| sh("wc -l")` |
+| `name = call <<` and `name = receiver OP call <<`, only when `call` is a known call | `page = write("index.txt") <<END` |
+| a line that starts with `@` and a lowercase letter and continues with one of the forms above | `@strict tests = sh("make test")` |
+
+The spaces around `=` are required: `name=value` is bash, `name = sh("...")` is svar. A line inside an open bash
+construct (a here-document, a quote, a `\` continuation, an unclosed `(` or `{`) belongs to bash even when it looks
+like a statement; svar asks `bash -n` whether the chunk so far is complete.
+
+**Arguments.** Everything after the script is the script's arguments: `$1`, `$2`, `$@` in bash chunks and in
+`sh` and `wsl` calls (`py` and `node` do not receive them). svar's own options come before the script. With no
+script argument and a standard input that is not a terminal, the script is read from standard input.
+
+**Processes.** A file without an actor line is one bash process from top to bottom. In a file with an actor line,
+each chunk and each call is its own process: state crosses from one to the next through files, `{name.out}`,
+`{name.path}` and pipes, not through shell variables.
+
+**What is checked.** `tests/compat.sh` runs each script in `tests/compat/` once with bash and once with svar and
+compares standard output, standard error and exit status; it also checks which lines of a mixed file go to bash.
+
+### Compatibility limits
+
+The wrapper emits JSONL rather than a raw output stream, and maps child exit codes to its own status codes.
+There is no interactive terminal: stdin is /dev/null unless supplied by a pipe or item. CRLF-normalized files,
+stdin scripts and mixed-script chunks run from temporary files, so their $0 and BASH_SOURCE differ.
+State such as cd, functions and variables does not cross named-step boundaries.
+Only svar declarations are validated before execution; errors within Bash chunks are Bash execution results.
+Do not edit a script during a run.
+
+Independent writes to the same file are not inferred as dependencies. Add an explicit receiver to serialize them.
+This is an execution language, not a sandbox: @pure is the author's declaration, not enforced isolation.
+A successful @verify proves only what its command actually checks.
+
+## 3. Statements
+
+### 3.1 Forms
+
+```
+[marks] name = call                  [.again(n)]
+[marks] name = receiver.call         run after receiver has finished (even when it failed)
+[marks] name = receiver?.call        run only when receiver is ok; otherwise skipped
+[marks] name = receiver | call       receiver's whole standard output becomes standard input
+[marks] name = receiver ?| call      the same, only when receiver is ok
+[marks] name = receiver |* call      once per non-empty line of receiver's output, in parallel
+[marks] name = receiver ?|* call     the same, only when receiver is ok
+
+call = NAME("string")  |  NAME <<END ... END  |  NAME <<'END' ... END
+```
+
+- A name may contain any character except space, tab and `( ) . ? = , " @ { } < > |`. Names in Japanese work.
+- `_` cannot be a name (it stands for the receiver).
+- A name cannot be given twice. Records are not overwritten.
+- A receiver, and every name read with `{name...}`, must be defined on an earlier line.
+
+### 3.2 Calls
+
+| Call | What it does | `effect` |
+|---|---|---|
+| `sh` | Runs bash. The command is written to a file and started as `bash file args...` | may reach outside (read-only with `@pure`) |
+| `wsl`, `linux` | On Windows, runs bash inside WSL (`wsl.exe -e bash /mnt/.../file args...`). On Linux, the same as `sh` | same |
+| `py`, `python` | Runs Python. The source is written to a file (`python -X utf8 file`). Found through `SVAR_PYTHON` or `PATH` | same |
+| `node`, `js` | Runs Node. Found through `SVAR_NODE` or `PATH` | same |
+| `read`, `読む` | Reads a file | read-only |
+| `say`, `声` | Returns the string | read-only |
+| `write`, `書く` | Writes the block, or what is piped in, to the path (4.7) | reaches outside (writes a file) |
+
+If Python or Node is not installed, only the lines that call it fail (exit code 127). svar itself needs neither.
+
+### 3.3 Strings and blocks
+
+A string is written `"..."` with the escapes of JSON: `\"` `\\` `\/` `\n` `\t` `\r` `\b` `\f` `\uXXXX`. Any other
+backslash, and a string that is not closed, stops the script before it runs.
+
+A block starts with `<<WORD` and ends at a line that is exactly `WORD` (letters, digits and `_`).
+`<<END` fills in `{name.out}` and friends. `<<'END'` passes the lines exactly as written: no interpolation, no
+trimming, no unescaping. A block is the way to hand over a script without quoting it.
+
+### 3.4 Reading earlier results
+
+Inside a string or an unquoted block, `{name.out}`, `{name.err}`, `{name.state}`, `{name.code}` and `{name.path}` are
+replaced when the line runs.
+
+- A line that reads another line waits for it.
+- The value is the whole text, also when the displayed field was clipped (4.9). Trailing CR and LF are removed, in the same way on every platform.
+- `{name.path}` is the path of the file that holds the whole standard output of that line, in the form the reading call can open: a POSIX path for `sh`, `C:/...` for `py` and `node` on Windows, `/mnt/...` for `wsl`. Use it to hand over output that is large or hard to quote.
+- `{_....}` is the receiver in a call, and the line itself inside `@verify(...)` and `@serve(...)`.
+- A value is inserted as it is, without quoting. Quote it yourself (`"{name.out}"`), or use `{name.path}`, a pipe or `|*`.
+- Bash chunks and the one-command form (section 7) are not interpolated.
+
+### 3.5 Marks
+
+| Mark | Meaning |
+|---|---|
+| `@idem("reason")` | This line is safe to repeat. Allows `.again(n)` and re-sending under `--again`. The reason is required (10 characters or more) |
+| `@pure("reason")` | This call does not reach outside. The reason is required. Not allowed on `write` |
+| `@strict` | `sh` and `wsl` only: `set -euo pipefail` in front, so a failure in the middle or inside a pipeline stops the line |
+| `@timeout(seconds)` | When it expires the line is `unknown`: it may or may not have run to the end |
+| `@expect("regex")` | Exit 0 is not enough: standard output must match, or the line is `err` |
+| `@reject("regex")` | Exit 0 is not enough: if standard output or standard error matches, the line is `err` |
+| `@verify(call)` | After `ok`, read back. If the read-back does not exit 0 the line is `unknown`. `say` and `write` cannot be the read-back, and it cannot be empty |
+| `@in("dir")` | Run this line in that directory (relative to `--in`). If it does not exist, the line is `err` with code 126 |
+| `@serve(call)` | Keep the process alive for later lines and stop it at the end (4.6) |
+| `.again(n)` | With `@idem`: run again until `ok`, at most n more times |
+
+Regular expressions are those of `grep -E`. One that grep cannot read stops the script before it runs.
+A permission without a reason is refused: `@idem` and `@pure` switch a check off, and svar wants to know why.
+
+### 3.6 Refused before anything runs (exit 2)
+
+svar prints one line, `{"state":"err","line":N,"note":"..."}`, and exits 2 without running any line when it finds:
+no actor; an actor that differs from `--as`; an unknown call or mark; a regular expression that cannot be read; a
+name that does not exist yet; a name given twice; `_` used as a name; `{_....}` without a receiver; `.again` without
+`@idem`; `@idem` or `@pure` without a reason; a string or block that is not closed; an unknown escape; unreadable
+characters at the end of a statement; a command or read-back with nothing in it (only blank lines and comments); a
+`write` without content; a pipe into a call that cannot read one; `--in` pointing at a directory that does not exist;
+a file that cannot be read.
+
+## 4. Running
+
+### 4.1 Waves
+
+- A line waits for its receiver, for every line it reads with `{name...}`, and for the lines read inside its `@verify` and `@serve`. Around a bash chunk, see section 2.
+- A line with nothing to wait for is in wave 0. Otherwise its wave is one more than the highest wave it waits for.
+- The lines of a wave start together, at most `SVAR_PAR` (16) at a time. The next wave starts when the wave has finished.
+- After each wave, svar prints the voice (5.1) of its lines in file order.
+
+### 4.2 States
+
+1. Exit 0 is `ok`. Then `@expect` not matching, or `@reject` matching, makes it `err`.
+2. With `@timeout`, exit 124 (timeout) or 137 (forced termination) is `unknown`.
+3. Any other exit status is `err`.
+4. An `ok` line with `@verify` is read back. A read-back that does not exit 0 makes it `unknown`.
+
+### 4.3 Receivers and guards
+
+- `a.call` runs after `a` has finished, whatever its state.
+- `a?.call`, `a ?| call` and `a ?|* call` run only when `a` is `ok`. Otherwise the line is `skipped`.
+- A line that waits for a `skipped` line is `skipped` too. The `note` says why.
+
+### 4.4 Pipes
+
+`a | call` gives the whole standard output of `a` to the call as standard input. Nothing is quoted, spliced or
+truncated. `sh`, `wsl`, `py`, `node` and `write` can receive a pipe.
+
+### 4.5 One run per line: `|*`
+
+`a |* call` runs the call once for every non-empty line of the output of `a`.
+
+- The item is never spliced into the command. It arrives as the environment variable `SVAR_ITEM`, its position (from 0) as `SVAR_INDEX`, and the item is also on standard input.
+- Items run in parallel (at most `SVAR_PAR` at a time). The outputs are joined in the order of the input.
+- The voice carries `items`: `{"total":3,"ok":3,"err":0,"unknown":0,"not_ok":[]}`. `not_ok` lists the first failures with index, item and state.
+- No items: the line is `skipped`. Nothing ran, so nothing is called `ok`.
+- More than `SVAR_EACH_MAX` (256) items: the line is `err` and no item runs.
+- Any failed item makes the line `err`; otherwise any timed-out item makes it `unknown`. `.again(n)` applies to each item.
+- Only `sh`, `wsl`, `py` and `node` can be run per line.
+
+### 4.6 Processes that stay: `@serve`
+
+`@serve(check) name = call` starts the call in the background, in its own process group, and repeats the check
+(a `sh`, `wsl`, `py`, `node` or `read` call) until it exits 0. Then the line is `ok` with `"serving":true`, and the
+lines that wait for it start while it is still running.
+
+- If the process ends before the check passes, the line is `err`.
+- If the check does not pass within `@timeout` seconds (`SVAR_SERVE_WAIT`, 30, when there is none), svar stops the process and the line is `err`.
+- When all lines are done, and also when svar itself exits early, every served process group gets TERM, and KILL two seconds later if it is still there. A separate guard also attempts cleanup after the parent is killed. This is asynchronous and scoped to the process group; detached daemons, processes escaping that group and remote operating systems are not covered.
+- Readiness checks, including read, get the remaining deadline and a one-second TERM-to-KILL grace. The process and deadline are checked again before accepting readiness. A service that exits on its own before cleanup is err with stopped:false and exited; already executed downstream effects are not rolled back.
+- Each stopped service adds a voice line `{"line":N,"name":"...","stopped":true,"out":"...","err":"..."}`, and the reply names it.
+- `@serve` cannot be combined with pipes or `.again`.
+
+### 4.7 Where, and writing files
+
+`--in DIR` (or `SVAR_IN`) is the directory every line runs in; the default is the directory svar was called from.
+`@in("dir")` changes it for one line. `summary.cwd` and the `cwd` of each voice say where things ran.
+
+`write("path")` takes a block, or a pipe (`a | write("path")`):
+
+1. the content is written to a temporary file beside the target;
+2. the temporary file replaces the target (the mode of an existing file is kept; a link is followed, not replaced);
+3. the target is read back and its sha256 compared with what was sent.
+
+Only then is the line `ok`, with `"verified":true` and `"wrote":{"bytes":N,"sha256":"..."}`. Its `out` is the path.
+A target that is a directory or a FIFO is left untouched and the line is `err`.
+
+### 4.8 Continuing an earlier run: `--again`
+
+Every run leaves its work directory (`summary.work`). `svar --again WORK script` continues from it:
+
+| Earlier state of the line | What happens now |
+|---|---|
+| `ok`, and it is the same work (same text, same place, same arguments, same results read) | Not run again. A `@verify` is checked again; if it now fails the line is `unknown` (re-sent only with `@idem`) |
+| `unknown` (sent, not confirmed) | If its `@verify` passes now, `ok` without re-sending. If not: re-sent with `@idem`, otherwise it stays `unknown` |
+| `err`, `skipped`, or the text or anything it reads has changed | Runs normally |
+| a directly executed plain Bash file | Always executed again, since it may inspect its own path and full bytes |
+| a bash chunk | Runs again when any line before it ran again; so does everything after that chunk |
+| `write` | Not written again when the target already holds the same bytes |
+| `@serve` | Started every time |
+
+An err result can still have partial side effects. Review failed steps before using --again, which reruns them.
+
+Changes in environment variables or external resources are not automatically tracked. Use @verify or a fresh run when these determine validity.
+
+The reply separates what was done in this run from what was confirmed in the earlier one.
+
+### 4.9 Long output and bytes
+
+- A field (`out`, `err`) longer than `SVAR_MAX` (4000) characters is shown with its head and its tail, and a marker in between that says how much was taken out. Characters are code points, not bytes or UTF-16 units.
+- `truncated` then holds, per field, `chars` (the full length), `cut` (how many were taken out) and `full` (the file with everything; on Windows as `C:/...`).
+- The work directory is never deleted by svar.
+- Bytes that are not valid UTF-8 are left out of the JSON voice, which is then marked `"invalid_utf8":true`. The file named by `{name.path}` still has the exact bytes.
+
+### 4.10 Line endings
+
+When a script is loaded, CR LF becomes LF and nothing else changes: a lone CR stays where it is. The one-command
+form does the same and adds `"normalized":"crlf"` to the voice when it did.
+
+### 4.11 How a command is started
+
+- The command is written to a file in the work directory and started as `bash file`. It is never passed as an argument.
+- Standard input is `/dev/null` unless the line receives a pipe or an item.
+- Children get `MSYS_NO_PATHCONV=1`, so on Windows an argument that starts with `/` reaches a Windows program unchanged.
+- svar sets `LC_ALL=C` for its own reading only, and hands the caller's locale back to every child.
+- In standard error, the path of the temporary command file is replaced by `svar:<name>`.
+
+## 5. Output
+
+Standard output carries one JSON object per line.
+
+### 5.1 The voice of a line
+
+| Field | Content |
+|---|---|
+| `line` | Line number in the script (0 in the one-command form) |
+| `name` | Name of the line (`bash:N` for a chunk) |
+| `state` | `ok`, `err`, `unknown` or `skipped` |
+| `code` | Exit status (`null` when nothing was run, and for a served line) |
+| `out`, `err` | Standard output and standard error (clipped when long, 4.9) |
+| `attempts` | How many times it ran (0 when skipped) |
+| `actor` | Who ran it |
+| `effect` | Whether the line is read-only, may reach outside, or writes a file |
+| `wave` | Wave, from 0 |
+| `started`, `ended` | UNIX time in seconds |
+| `cwd` | Where it ran |
+| `note` | Why it has this state (when there is something to say) |
+| `verified` | Result of the read-back |
+| `wrote` | `bytes` and `sha256` of a `write` |
+| `items` | Counts of a `\|*` line |
+| `serving`, `stopped` | A served line while it runs, and when it was stopped |
+| `reused` | Under `--again`: the result comes from the earlier run |
+| `truncated`, `invalid_utf8`, `normalized` | What svar did to the displayed text (4.9, 4.10) |
+
+### 5.2 The reply
+
+The last line is `{"reply":{"text":"..."},"summary":{...}}`. The text has one line per group that is not empty:
+
+Completed; confirmed in a previous run; sent with effect unconfirmed; failed; skipped; services started and stopped.
+Only groups present in this run are included.
+
+The agent says "done" only within this reply. `summary` holds `state` (`err` if any line is `err`, else `unknown` if
+any is `unknown`, else `ok`), `actor`, `shebang`, `impl` (the bash that ran svar), `work`, `cwd`, `args`, `lines`
+(name to state) and `observed` (when).
+
+### 5.3 The plan
+
+`--plan` runs nothing and prints `{"plan":{"actor":...,"lines":[...]}}`: for each line its number, name, call, wave,
+the lines it waits for and its effect, plus `"bash":true` for a chunk, `"each":"receiver"` for `|*` and `"serve":true`.
+
+## 6. Exit codes
+
+| Exit | Meaning |
+|---|---|
+| 0 | No err or unknown; skipped lines may be present |
+| 1 | At least one line is `err` |
+| 3 | No `err`, but at least one `unknown` |
+| 2 | The script or the arguments could not be read. Nothing ran |
+| 4 | Integrity or internal consistency failure. Argument failures precede execution; a runtime internal failure may follow earlier effects |
+
+The exit status of a bash chunk or command is in its `code`, not in svar's own exit status.
+
+## 7. One command in place of `bash -c`
+
+For a harness that would otherwise call `bash -c`:
+
+```
+svar --as NAME [marks] -c 'command'
+svar --as NAME [marks] -s < command.sh      # from standard input: crosses no argument boundary
+
+marks: --len BYTES  --sha256 HEX  --expect REGEX  --reject REGEX  --timeout SECONDS  --wsl
+```
+
+- Without `--as`, nothing runs (exit 2).
+- `-c` takes the next argument as the command. If more arguments arrive after it, nothing runs (exit 4): the command was split on the way.
+- `-s` reads the command from standard input. A NUL byte anywhere refuses it (exit 4).
+- `--len N` and `--sha256 H` compare what arrived with what the sender measured. A difference is exit 4.
+- On Windows, a `-c` command of 8,185 bytes or more is refused unless one of the checks is given: that is where the Windows-to-MSYS boundary silently cuts.
+- The voice and the reply have the same shape as for a script.
+
+**The whole argument list.** `svar --argv-sha256 HEX ...` must come first. HEX is the sha256 of every following
+argument, each terminated by NUL (UTF-8):
+
+```sh
+h=$(printf '%s\0' "$@" | sha256sum); h=${h%% *}
+```
+
+If the list that arrived differs, nothing runs (exit 4). When the one-command form is called from a native Windows
+process (Python, Node, PowerShell, cmd), svar refuses to run without this fingerprint, because that boundary changes
+arguments silently: see [windows/README.md](windows/README.md). Inside bash, and for script files, it is optional.
+
+A command without @verify can be ok on exit 0. This does not independently prove its external effects.
+
+## 8. Environment variables
+
+| Name | Default | Meaning |
+|---|---|---|
+| `SVAR_AS` | (none) | Actor, when the script has no actor line and `--as` is not given |
+| `SVAR_IN` | (none) | Same as `--in` |
+| `SVAR_LANG` | from the locale | Language of notes, the reply and `--help`: `en` or `ja` |
+| `SVAR_PAR` | 16 | Lines (and `\|*` items) running at the same time |
+| `SVAR_MAX` | 4000 | Characters shown per field before clipping |
+| `SVAR_EACH_MAX` | 256 | Most items one `\|*` line may run |
+| `SVAR_SERVE_WAIT` | 30 | Seconds to wait for a `@serve` check |
+| `SVAR_WSL_DISTRO` | (none) | Distribution for `wsl` (`wsl.exe -d`) |
+| `SVAR_PYTHON`, `SVAR_NODE` | (none) | Path of the interpreter for `py` and `node` |
+| `TMPDIR` | `/tmp` | Where the work directory is created |
+
+Inside a `|*` item: `SVAR_ITEM`, `SVAR_INDEX`.
+
+`SVAR_LANG` changes only text meant for people. Keys, states, codes and names are the same in every language.
+
+## 9. What the language closes
+
+| What an agent does | The form that stops it |
+|---|---|
+| Types a call, mark or name that does not exist | The whole script is refused before any line runs (exit 2) |
+| Reports success because the command returned | Four states. The reply is written by the language, from observation |
+| Treats "sent" as "done" | `@verify`; without a passing read-back the line is `unknown` |
+| Trusts exit 0 behind a pipeline (`pytest \| tail`) | `@strict`, `@expect`, `@reject` |
+| Reads clipped output as the whole | Head and tail are kept, `truncated` says how much is missing and where all of it is |
+| Takes a timeout for "did not happen" | `@timeout` gives `unknown` |
+| Repeats a step that must not be repeated | Explicit retries and resends after unknown require @idem; err steps rerun under --again |
+| Switches a check off without saying why | `@idem` and `@pure` are refused without a reason |
+| Counts a command that did nothing as passed | Empty commands and empty read-backs are refused; zero `\|*` items is `skipped` |
+| Loses a quote, a newline or 8,000 characters in an argument | Commands and data go through files and pipes; `--len`, `--sha256`, `--argv-sha256` |
+| Splices data into a command line | Blocks, `{name.path}`, pipes, `SVAR_ITEM` |
+| Says a file was written | `write` reads it back and compares the sha256 |
+| Leaves a server running | `@serve` stops what it started, also when svar exits early |
+| Runs unrelated steps one by one | Waves, `\|*` |
+| Runs everything again after one failure | `--again` |
+| Forgets who ran what, and where | No actor, no run. `actor`, `cwd` and `observed` are in the record |
+| Trips over CR LF or a non-ASCII path on another machine | One interpreter; CR LF handled the same way everywhere; paths converted for the reader |
+
+## 10. Platforms
+
+The same `bin/svar` runs under bash 5 on Linux (WSL included) and under Git Bash / MSYS2 on Windows. On Windows,
+`wsl(...)` starts a Linux bash from the same script, so one script can drive both sides.
+
+Measured by the fences on both sides: a temporary directory whose name has a space and non-ASCII characters; script
+arguments with spaces, `*` and `$HOME` reaching `sh` and `wsl` unchanged; trailing CR LF removed
+identically; clipping that counts an emoji as one character; `{name.path}` opened from Python on Windows.
+
+The defects of bash on Windows that we met on the way are written up in [windows/README.md](windows/README.md)
+(日本語: [windows/README.ja.md](windows/README.ja.md), ledger: [docs/HOLES.md](docs/HOLES.md)), with scripts to
+reproduce them in `repro/`. svar is built so that its own work does not cross those boundaries.
+
+## 11. Fences (tests)
+
+```
+bash tests/test.sh        # the language, on this machine
+bash tests/compat.sh      # bash scripts under bash and under svar, compared
+bash tests/l4-io.sh       # places, write, paths
+bash tests/l4-resume.sh   # --again
+bash tests/l4-text.sh     # line endings, clipping, arguments
+bash tests/nopython.sh    # the same fences where calling python fails
+bash tests/mutate.sh      # break bin/svar one place at a time; every break has to turn a fence red
+```
+
+- `SVAR=/other/copy bash tests/test.sh` tests another copy.
+- On Windows the fences also cross the real boundary (a native parent starting MSYS bash); the parents are in `tests/native/`. `SVAR_TEST_NATIVE=0` skips them, `SVAR_TEST_WSL=0` skips the WSL fences.
+- What was skipped, and why, is printed after the last line.
+
+Last measured:
+
+See [docs/VALIDATION.md](docs/VALIDATION.md) for this release's commands, counts and platform-specific skips.
+The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
+
+## 12. Ideas it stands on
+
+- **rye-fences**: a fence that never runs is not green; a permission without a reason is a fence taken down; do not write as present what was only true once. In svar: empty commands are refused, `@idem` and `@pure` need a reason, the reply is written from this run's observations, and the fences themselves are tested by breaking the interpreter.
+- **berylx**: compose first, run second; say what a step may touch; confirm a write by reading it back; after an unknown outcome, reconcile instead of sending again. In svar: `--plan`, `effect`, `@verify`, `--again`.
+
+## 13. History
+
+| Version | What changed |
+|---|---|
+| svah 0.1.0 | Actor line, four states, parallel lines, `?.`, `@verify` (written in Python) |
+| 0.2.0 | Renamed svar. `--plan`, `@expect`, `@reject`, full text kept when clipped, exit codes |
+| 0.3.0 | Found the Windows-to-MSYS argument defects; commands travel in files. `wsl(...)` |
+| 0.4.0 | The interpreter rewritten in bash 5 alone (`bin/svar`) |
+| 0.5.0 | One command in place of `bash -c` (`-c`, `-s`, `--len`, `--sha256`) |
+| 0.6.0 | Fingerprint of the whole argument list (`--argv-sha256`); native parents must send it |
+| 0.7.0 | `py`, `node`, blocks, pipes, `@strict`, reasons for `@idem` and `@pure`, empty commands refused |
+| 0.8.0 | A superset of bash (chunks, script arguments, files without an actor line). `--in`, `@in`, `write`, `{name.path}`, `--again`, `\|*`, `@serve`, head-and-tail clipping by code point, CR LF only, `SVAR_LANG`. The Python implementation is gone |
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,1468 @@
+#!/usr/bin/env bash
+# svar — Seraph's Voice, Again, Reply（bash だけで書いた版）
+#
+# AI が打つためのシェル言語。Python を使わない。bash 5 と coreutils だけで走る。
+# Windows（Git Bash / MSYS）でも Linux（WSL を含む）でも、同じ一本が動く。
+#
+#   svar 記術.svar          走らせる
+#   svar --plan 記術.svar   走らせずに、波・待つ相手・外へ効くかを出す
+#   svar - < 記術.svar      標準入力から
+#
+#   記術の一行: [印…] 名 = 呼び出し / 受け手.呼び出し / 受け手?.呼び出し / 受け手 | 呼び出し / 受け手 ?| 呼び出し
+#     呼び出し: sh wsl(linux) py(python) node(js) read(読む) say(声) に ("文字") か <<区切り
+#     <<END は次の行から END だけの行までを渡し {名.out} を埋める。<<'END' は一字も変えない
+#     | は受け手の出力（全文）を標準入力へ渡す。印: @idem @pure @strict @timeout(秒) @expect @reject @verify
+#
+#   svar --as 名 [印…] -c '命令'      bash -c の代わり。受け取った命令を確かめてから走らせる
+#   svar --as 名 [印…] -s < 命令      命令を標準入力から（境目を通らない・いちばん安全）
+#     印: --len バイト数 / --sha256 十六進 / --expect 正規表現 / --reject 正規表現 / --timeout 秒 / --wsl
+#   svar --argv-sha256 指紋 引数…     どの形でも先頭に置ける。指紋は、後ろの引数を一つずつ NUL で終えて
+#                                     つないだ物（UTF-8）の sha256。届いた並びが違えば一字も走らせない
+#     Windows のネイティブの親（Python・Node・PowerShell など）から一行の口を呼ぶ時は、これが無いと走らない
+#
+# 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
+#             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
+set -u
+SVAR_VERSION=0.8.0
+# 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
+# 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
+if [[ -v LC_ALL ]]; then CHILD_LC=(env "LC_ALL=$LC_ALL"); else CHILD_LC=(env -u LC_ALL); fi
+caller_messages=${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}
+export LC_ALL=C
+SVAR_PAR=${SVAR_PAR:-16}
+SVAR_MAX=${SVAR_MAX:-4000}
+SVAR_WSL_DISTRO=${SVAR_WSL_DISTRO:-}
+SVAR_EACH_MAX=${SVAR_EACH_MAX:-256}
+SVAR_IN=${SVAR_IN:-}
+SVAR_SERVE_WAIT=${SVAR_SERVE_WAIT:-30}
+if type -P iconv >/dev/null; then HAVE_ICONV=1; else HAVE_ICONV=0; fi
+AGAIN_FROM='' ONE_NORM='' AST='' AREASON='' EST='' EREASON='' JST='' JREASON=''
+case ${OSTYPE:-} in msys*|cygwin*) ONWIN=1 ;; *) ONWIN=0 ;; esac
+
+# BEGIN MESSAGE CATALOG
+declare -A MSG_EN=(
+  [parse_expected_token]='Expected '\''%s'\'', found '\''%s'\''.'
+  [parse_expected_name]='Expected a name, found '\''%s'\''.'
+  [parse_expected_string]='Expected a quoted string ("…"), found '\''%s'\''.'
+  [parse_unclosed_string]='Unterminated quoted string.'
+  [parse_unicode_escape]='Expected four hexadecimal digits after %s.'
+  [parse_invalid_escape]='Unknown string escape '\''%s'\''.'
+  [parse_unknown_call]='Unknown call '\''%s'\''.'
+  [parse_heredoc_delimiter]='Expected a delimiter after <<. Start with a letter or underscore, then use letters, digits or underscores.'
+  [parse_heredoc_quote]='Missing closing quote on the heredoc delimiter '\''%s'\''.'
+  [parse_unclosed_block]='Unterminated block. Expected a line containing only '\''%s'\''.'
+  [parse_reason_required]='@%s requires a reason. Use @%s("reason") with at least 10 characters.'
+  [parse_reason_short]='The reason for @%s is %s characters long. Use at least 10.'
+  [parse_invalid_regex]='Invalid regular expression '\''%s'\''.'
+  [parse_timeout_seconds]='Expected a duration in seconds for @timeout.'
+  [parse_unknown_annotation]='Unknown annotation '\''@%s'\''.'
+  [parse_reserved_name]='The name '\''_'\'' is reserved for the receiver.'
+  [parse_duplicate_name]='The name '\''%s'\'' is already in use.'
+  [parse_expected_call]='Expected a call, found '\''%s'\''.'
+  [parse_undefined_name]='Name '\''%s'\'' has no preceding definition.'
+  [parse_write_source]='Give write exactly one input, either a <<DELIMITER block or a pipe from a preceding statement.'
+  [parse_write_pure]='@pure cannot be applied to write because it modifies a file.'
+  [parse_write_empty_path]='write requires a nonempty path.'
+  [parse_each_call]='Only sh, wsl, py and node accept per-item input (|*).'
+  [parse_serve_call]='@serve supports only sh, wsl, py and node.'
+  [parse_serve_check_kind]='Use a read-only readiness check inside @serve (sh, wsl, py, node or read).'
+  [parse_serve_pipe]='@serve cannot be combined with | or |*.'
+  [parse_serve_empty_check]='The @serve readiness check is empty.'
+  [parse_pipe_call]='A pipe can feed sh, wsl, py, node or write.'
+  [parse_strict_call]='@strict supports only sh and wsl.'
+  [parse_empty_command]='The command contains only blank lines or comments. Expected a command to run.'
+  [parse_verify_say]='@verify cannot use say because it always succeeds without checking the result.'
+  [parse_verify_write]='@verify cannot use write because verification must be read-only.'
+  [parse_verify_empty]='The @verify command contains only blank lines or comments. Expected a command that checks the result.'
+  [parse_again_count]='Expected a retry count for .again.'
+  [parse_again_idem]='.again requires @idem to allow repeated execution.'
+  [parse_again_serve]='.again cannot be applied to a statement with @serve.'
+  [parse_trailing_input]='Unexpected text at the end of the statement '\''%s'\''.'
+  [parse_missing_receiver]='{_.…} requires a receiver.'
+  [parse_unreadable_file]='Cannot read file '\''%s'\''.'
+  [parse_actor_conflict]='Actor mismatch. --as or SVAR_AS specifies '\''%s'\'', but the script declares '\''%s'\''.'
+  [parse_no_actor]='Missing actor. Use --as NAME or SVAR_AS for a Bash script, or start a mixed script with As NAME, plz. No statements were executed.'
+  [rt_workdir_err]='svar:%s: cannot enter working directory (%s)'
+  [rt_write_link]='svar:%s: cannot resolve destination symlink (%s)'
+  [rt_write_regular]='svar:%s: destination is not a regular file (%s)'
+  [rt_write_mismatch]='svar:%s: file contents differ from the input after writing'
+  [rt_wsl_path]='svar:%s: cannot convert path for WSL (%s)'
+  [rt_interpreter_missing]='svar:%s: %s interpreter not found (set its path with %s)'
+  [rt_expect_failed]='exit 0, but output did not match @expect'
+  [rt_reject_matched]='exit 0, but output matched @reject'
+  [rt_timeout]='timed out (the command may have run)'
+  [rt_exit_code]='exit code %s'
+  [rt_no_items]='receiver "%s" produced no nonempty lines. Nothing ran.'
+  [rt_item_limit]='%s items exceeded the SVAR_EACH_MAX limit of %s. Nothing ran'
+  [rt_items_failed]='of %s items, %s failed'
+  [rt_items_timed_out]='of %s items, %s timed out (they may have run)'
+  [rt_serve_early_exit]='process exited before it was ready (exit code %s)'
+  [rt_serve_wait]='service did not become ready within %s seconds and was stopped'
+  [rt_serve_died]='service ended on its own before the end of the run (exit code %s)'
+  [rt_write_verify_failed]='file contents match, but @verify failed on this run'
+  [rt_reuse_verify_failed]='previously ok, but @verify failed on this run. No resend without @idem'
+  [rt_reuse_verified]='the action from the previous run was verified on this run without resending'
+  [rt_reuse_unknown]='the previous run sent the action, but its effect is unknown. No resend without @idem. Verify the effect.'
+  [rt_guard_skip]='receiver "%s" was not ok (%s)'
+  [rt_dep_skip]='dependency "%s" was skipped'
+  [rt_unverified]='action sent, but @verify could not confirm its effect'
+  [rt_again_missing]='--again directory does not exist: "%s"'
+  [rt_again_empty]='no previous run records found in --again directory "%s"'
+  [rt_run_temp]='cannot create the run directory'
+  [rt_argv_misplaced]='--argv-sha256 must be the first argument (another argument may have been inserted)'
+  [rt_unknown_arg]='unknown argument "%s"'
+  [rt_temp_failed]='cannot create a temporary file'
+  [rt_command_missing]='missing command (use -c COMMAND or -s for standard input)'
+  [rt_actor_missing]='missing actor. Use --as NAME. Nothing ran.'
+  [rt_timeout_value]='--timeout requires a duration in seconds'
+  [rt_stdin_nul]='standard input contains %s NUL bytes, which Bash strings cannot represent'
+  [rt_extra_args]='received %s extra arguments after -c. Newlines or *?[]{} expansion may have split the command.'
+  [rt_len_value]='--len requires a byte count'
+  [rt_len_mismatch]='expected %s bytes, received %s. The command may have been truncated or changed in transit.'
+  [rt_body_hash]='the received command does not match the sender'\''s SHA-256 digest'
+  [rt_long_command]='received %s bytes with -c and no checksum or length. Windows-to-MSYS truncation at 8,185–8,191 characters cannot be ruled out. Use --len or -s (standard input).'
+  [rt_empty_command]='the command contains only blank lines or comments. Nothing ran.'
+  [rt_cwd_missing]='working directory "%s" does not exist (--in / SVAR_IN)'
+  [rt_cwd_enter]='cannot enter working directory "%s"'
+  [rt_argv_digest]='--argv-sha256 requires a 64-digit hexadecimal SHA-256 digest'
+  [rt_argv_changed]='received arguments differ from the sender'\''s arguments. They may have been truncated, expanded, split, changed or inserted in transit.'
+  [rt_bash_version]='Bash 5 or newer is required (running %s)'
+  [rt_native_args]='svar cannot detect truncation, expansion, or changes to newlines, quotes or @ arguments from a native Windows parent. Put --argv-sha256 first.'
+  [rt_missing_option_value]='%s requires a value'
+  [rt_unknown_option]='unknown option "%s"'
+  [rt_effect_read]='read only'
+  [rt_effect_write]='writes a file'
+  [rt_effect_pure]='read only (@pure)'
+  [rt_effect_possible]='may have side effects'
+  [rt_clipped]='…[%s characters omitted]…'
+  [rt_list_pair]='%s, %s'
+  [rt_reply_done]='Completed: %s'
+  [rt_reply_kept]='Reused without rerunning: %s'
+  [rt_reply_sent]='Sent, effect unconfirmed: %s'
+  [rt_reply_failed]='Failed: %s'
+  [rt_reply_skipped]='Skipped: %s'
+  [rt_reply_served]='Started and stopped at the end of the run: %s'
+  [rt_empty_run]='Nothing ran.'
+  [rt_command]='command'
+  [rt_refused]='Command not run because the input failed validation: %s'
+  [bad_language]='Unsupported SVAR_LANG "%s". Use en or ja.'
+  [catalog_error]='svar: missing or invalid message %s [%s]'
+  [help]='svar 0.8.0 — run Bash scripts and named steps
+Usage: svar [--as NAME] [--in DIR] [--again WORK] [--plan] FILE [ARG ...]
+       svar --as NAME [--len BYTES] [--sha256 HEX] -c COMMAND
+       svar --as NAME [--len BYTES] [--sha256 HEX] -s < COMMAND_FILE
+       svar --argv-sha256 HEX ARGS ...   (hash the NUL-terminated arguments)
+
+A mixed script starts with: As NAME, plz.
+Without that declaration the script runs as one Bash block. Supply --as or SVAR_AS.
+Adjacent Bash lines share a shell. A named step starts a new block boundary.
+Script arguments are available to Bash blocks, sh and wsl.
+  name = call("argument")
+  name = receiver.sh("command")       # . and ?. select a receiver
+  name = receiver | sh("command")     # | and ?| pipe its output
+  name = receiver |* sh("command")    # |* and ?|* run once per nonempty line
+The ? forms require a successful receiver. Use {name.out} for text or
+{name.path} for the file containing the full output.
+Calls: sh, wsl, py, node, read, say, write.
+Annotations: @idem, @pure, @strict, @timeout, @expect, @reject, @verify,
+             @in and @serve. Use .again(N) on an @idem step to retry it.
+--in sets the working directory. --again resumes from a previous work directory.
+--plan prints the execution plan. Use - as the file to read a script from stdin.
+Exit codes: 0 success, 1 failed step, 3 unconfirmed result, 2 invalid script
+or arguments, 4 argument integrity check or internal message catalog failure.
+Environment: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX
+             SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE'
+)
+declare -A MSG_JA=(
+  [parse_expected_token]='「%s」が要る所に「%s」がある'
+  [parse_expected_name]='名前が要る所に「%s」がある'
+  [parse_expected_string]='文字（"…"）が要る所に「%s」がある'
+  [parse_unclosed_string]='文字が閉じていない'
+  [parse_unicode_escape]='%s の後に十六進四桁が要る'
+  [parse_invalid_escape]='文字の書き方が読めない（%s）'
+  [parse_unknown_call]='知らない呼び出し「%s」'
+  [parse_heredoc_delimiter]='<< の後に区切りの名前（英字・数字・_）が要る'
+  [parse_heredoc_quote]='区切り「'\''%s」の引用が閉じていない'
+  [parse_unclosed_block]='塊が閉じていない（区切り「%s」だけの行が無い）'
+  [parse_reason_required]='@%s には理由が要る（@%s("理由")・10 字以上）。理由の無い許しは、外した柵と同じ'
+  [parse_reason_short]='@%s の理由が短い（%s 字。10 字以上）。理由の無い許しは、外した柵と同じ'
+  [parse_invalid_regex]='読めない正規表現「%s」'
+  [parse_timeout_seconds]='@timeout の秒が読めない'
+  [parse_unknown_annotation]='知らない印「@%s」'
+  [parse_reserved_name]='「_」は名前に使えない'
+  [parse_duplicate_name]='「%s」は二度付けられない（記録を書き換えない）'
+  [parse_expected_call]='呼び出しが要る所に「%s」がある'
+  [parse_undefined_name]='まだ無い名前「%s」'
+  [parse_write_source]='write には書く中身が一つ要る（<<区切り の塊か、受け手 | write("道") のどちらか）'
+  [parse_write_pure]='@pure は write に付けられない（ファイルを書く）'
+  [parse_write_empty_path]='write の道が空'
+  [parse_each_call]='一行ごと（|*）に走らせられるのは sh・wsl・py・node だけ'
+  [parse_serve_call]='@serve（起こしたままにする）を付けられるのは sh・wsl・py・node だけ'
+  [parse_serve_check_kind]='@serve の中は、起きたかを確かめる読むだけの呼び出し（sh・wsl・py・node・read）'
+  [parse_serve_pipe]='@serve は | や |* と一緒に使えない'
+  [parse_serve_empty_check]='@serve の確かめに中身が無い（いつも通る確かめは、何も確かめていない）'
+  [parse_pipe_call]='パイプ（|）で受け取れるのは sh・wsl・py・node だけ'
+  [parse_strict_call]='@strict は sh・wsl だけ'
+  [parse_empty_command]='中身の無い命令（空の行と注釈だけ）。走っても何も確かめないので、ok と言わせない'
+  [parse_verify_say]='@verify に say は使えない（いつも通る読み戻しは、何も確かめていない）'
+  [parse_verify_write]='@verify に write は使えない（読み戻しは読むだけにする）'
+  [parse_verify_empty]='@verify の命令に中身が無い（空の行と注釈だけ）。いつも通る読み戻しは、何も確かめていない'
+  [parse_again_count]='.again の回数が読めない'
+  [parse_again_idem]='.again は @idem（二度やってよい）の行にしか付けられない'
+  [parse_again_serve]='@serve の行に .again は付けられない'
+  [parse_trailing_input]='行の終わりに読めない字「%s」がある'
+  [parse_missing_receiver]='受け手が無いのに {_.…} がある'
+  [parse_unreadable_file]='読めないファイル「%s」'
+  [parse_actor_conflict]='名乗りが食い違う（--as / SVAR_AS は「%s」、記術は「%s」）'
+  [parse_no_actor]='名乗り（As 名前, plz.）が無い。一行も走らせない'
+  [rt_workdir_err]='svar:%s: 作業の場所へ入れない（%s）'
+  [rt_write_link]='svar:%s: 書く先のリンクをたどれない（%s）'
+  [rt_write_regular]='svar:%s: 書く先がふつうのファイルではない（%s）'
+  [rt_write_mismatch]='svar:%s: 書いた物を読み戻すと、渡した物と違った'
+  [rt_wsl_path]='svar:%s: 仮想 Linux へ渡せる道にできなかった（%s）'
+  [rt_interpreter_missing]='svar:%s: %s の道具が見つからない（%s で道を渡せる）'
+  [rt_expect_failed]='終了 0 だが @expect に合わない'
+  [rt_reject_matched]='終了 0 だが @reject に当たった'
+  [rt_timeout]='時間切れ（実行されなかったとは限らない）'
+  [rt_exit_code]='終了コード %s'
+  [rt_no_items]='項目が 0 個（受け手「%s」の出力が空）。一つも走らせていない'
+  [rt_item_limit]='項目が %s 個（上限 %s・SVAR_EACH_MAX）。一つも走らせていない'
+  [rt_items_failed]='%s 項目のうち %s 個が失敗'
+  [rt_items_timed_out]='%s 項目のうち %s 個が時間切れ（実行されなかったとは限らない）'
+  [rt_serve_early_exit]='起きる前に終わった（終了コード %s）'
+  [rt_serve_wait]='%s 秒待っても起きなかった（止めた）'
+  [rt_serve_died]='終わりまで生きていなかった（自分で終わった・終了コード %s）'
+  [rt_write_verify_failed]='書いてある中身は同じだが、今回は読み戻せなかった（@verify）'
+  [rt_reuse_verify_failed]='前の走りでは ok だったが、今回は読み戻せなかった（@verify）。@idem が無いので送り直さない'
+  [rt_reuse_verified]='前の走りで送った物を、今回読み戻せた（送り直していない）'
+  [rt_reuse_unknown]='前の走りで送ったまで（効いたかは分からない）。@idem が無いので送り直さない。読み戻して確かめて'
+  [rt_guard_skip]='前の「%s」が ok ではなかった（%s）'
+  [rt_dep_skip]='読む相手「%s」が起きなかった'
+  [rt_unverified]='送ったが、効いたことを読み戻せなかった（@verify）'
+  [rt_again_missing]='--again の置き場が無い「%s」'
+  [rt_again_empty]='--again の置き場に、前の走りの記録が無い「%s」'
+  [rt_run_temp]='作業の置き場が作れない'
+  [rt_argv_misplaced]='--argv-sha256 が先頭に無い（並びの前に何かが入った見込み）'
+  [rt_unknown_arg]='知らない引数「%s」'
+  [rt_temp_failed]='一時ファイルが作れない'
+  [rt_command_missing]='命令が無い（-c 命令 か -s で標準入力）'
+  [rt_actor_missing]='名乗り（--as 名前）が無い。一字も走らせない'
+  [rt_timeout_value]='--timeout の秒が読めない'
+  [rt_stdin_nul]='標準入力に NUL が %s バイト（bash の文字列は NUL を持てず、黙って落ちる）'
+  [rt_extra_args]='-c の後ろに %s 個の引数が届いた（改行か *?[]{} の展開で命令が割れた見込み）'
+  [rt_len_value]='--len はバイト数'
+  [rt_len_mismatch]='送った %s バイトに対して受け取ったのは %s バイト（境目で切れたか書き換わった）'
+  [rt_body_hash]='受け取った命令の sha256 が送った物と違う（境目で書き換わった）'
+  [rt_long_command]='照らす手の無い -c が %s バイト。Windows→MSYS の上限（8,185〜8,191 字）で切れていても見分けられない。--len か -s（標準入力）で渡して'
+  [rt_empty_command]='中身の無い命令（空の行と注釈だけ）。走っても何も確かめないので、ok と言わせない'
+  [rt_cwd_missing]='作業の場所が無い「%s」（--in / SVAR_IN）'
+  [rt_cwd_enter]='作業の場所へ入れない「%s」'
+  [rt_argv_digest]='--argv-sha256 の後には sha256 の十六進 64 字が要る'
+  [rt_argv_changed]='届いた引数の並びが送った物と違う（境目で切れた・展開された・割れた・書き換わった・差し込まれた見込み）'
+  [rt_bash_version]='bash 5 以上が要る（今は %s）'
+  [rt_native_args]='Windows のネイティブの親から届いた引数は、境目で書き換わっていても svar からは見分けられない（切れ・展開・改行・引用符・@ の差し込み）。先頭に --argv-sha256 を付けて'
+  [rt_missing_option_value]='%s の後に、値が要る'
+  [rt_unknown_option]='知らない印「%s」'
+  [rt_effect_read]='読むだけ'
+  [rt_effect_write]='外へ効く（ファイルを書く）'
+  [rt_effect_pure]='読むだけ（@pure）'
+  [rt_effect_possible]='外へ効くかもしれない'
+  [rt_clipped]='…〔%s 字を抜いた〕…'
+  [rt_list_pair]='%s、%s'
+  [rt_reply_done]='できたと言える: %s'
+  [rt_reply_kept]='前の走りで確かめた（今回は走らせ直していない）: %s'
+  [rt_reply_sent]='送ったまで（効いたかは分からない）: %s'
+  [rt_reply_failed]='失敗した: %s'
+  [rt_reply_skipped]='起こさなかった: %s'
+  [rt_reply_served]='起こしておいて、終わりに止めた: %s'
+  [rt_empty_run]='何も走らなかった'
+  [rt_command]='命令'
+  [rt_refused]='受け取りが壊れていたので走らせなかった: %s'
+  [bad_language]='SVAR_LANG「%s」は使えない。en か ja を指定してください。'
+  [catalog_error]='svar: メッセージ %s [%s] が無いか、書式が違います'
+  [help]='svar 0.8.0 — Bash の台本と名前つきの行を走らせる
+使い方: svar [--as 名前] [--in 道] [--again 置き場] [--plan] 記術 [引数…]
+        svar --as 名前 [--len バイト数] [--sha256 指紋] -c 命令
+        svar --as 名前 [--len バイト数] [--sha256 指紋] -s < 命令ファイル
+        svar --argv-sha256 指紋 引数…（各引数を NUL で終えて照合）
+
+混ぜた記術の最初の文は As 名前, plz. です。
+この名乗りの行がなければ素の bash を一つの塊で走らせます。--as か SVAR_AS で名乗ります。
+連続する bash の行は同じ殻で動き、名前つきの行で塊が分かれます。
+記術の後ろの引数は bash の塊、sh、wsl に渡ります。
+  名 = 呼び出し("文字")
+  名 = 受け手.sh("命令")       . と ?. で受け手を選ぶ
+  名 = 受け手 | sh("命令")     | と ?| で出力を標準入力へ
+  名 = 受け手 |* sh("命令")    |* と ?|* で空でない行ごとに実行
+? の付く形は受け手の成功が条件です。{名.out} は文字、{名.path} は全文のファイルの道です。
+呼び出し: sh wsl py node read say write
+印: @idem @pure @strict @timeout @expect @reject @verify @in @serve
+@idem の行では .again(回数) で再試行できます。
+--in は作業の場所、--again は前の走りの置き場、--plan は計画の表示です。
+記術の道を - にすると標準入力から読みます。
+終了: 0 成功、1 行の失敗、3 未確認、2 記術・引数の誤り、4 受け取り・内部の訳表の異常。
+環境変数: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX
+          SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE'
+)
+# END MESSAGE CATALOG
+
+case $caller_messages in ja*) display_lang=ja ;; *) display_lang=en ;; esac
+case ${SVAR_LANG-} in ja|en) display_lang=$SVAR_LANG ;; esac
+if [[ $display_lang == ja ]]; then declare -n messages=MSG_JA; else declare -n messages=MSG_EN; fi
+msg_owner=$BASHPID
+catalog_failure() {
+  # Keep the failure visible even when the caller is a worker with redirected stderr.
+  if [[ $BASHPID != "$msg_owner" && -n ${W:-} && -d ${W:-} ]]; then
+    printf '%s\n' "$1" >"$W/.message-error"
+  fi
+  printf "${messages[catalog_error]:-svar: msg %s [%s]}\n" "$1" "$display_lang" >&2
+  exit 4
+}
+check_msg_error() {
+  [[ ! -f $W/.message-error ]] || catalog_failure "$(<"$W/.message-error")"
+}
+msg() {
+  local key=$1
+  shift
+  [[ -v messages[$key] ]] || catalog_failure "$key"
+  printf -v MSG -- "${messages[$key]}" "$@"
+}
+show_help() { msg help; printf '%s\n' "$MSG"; }
+
+# ---------- 境目の見張り ----------
+# 親が Windows のネイティブのプロセス（Python・Node・PowerShell・cmd など）か。そうなら、引数は境目を通って
+# 届いたので、切れ・展開・割れ・引用符・@ の差し込みで書き換わっていても、受け取った側からは見分けられない。
+# Cygwin/MSYS は、親が MSYS のプロセスでない時に $PPID を 1 にする（2026-12-12 実測: Python・Node・PowerShell 5.1・
+# Git の bin/bash.exe の包み・env.exe を挟んでも 1。MSYS の bash から呼ぶと親の番号）。
+# 間にシェルでない MSYS の道具を一つ挟んだ時（timeout.exe など。親の親が 1）も見る。
+# シェル（bash -c の文字・台本）を挟んだ時は、シェルが組み立てた引数なので見分けられない（台帳 #10）。
+native_parent() {
+  ((ONWIN)) || return 1
+  ((PPID == 1)) && return 0
+  local pe pp
+  [[ -r /proc/$PPID/exename && -r /proc/$PPID/ppid ]] || return 1
+  pe=$(<"/proc/$PPID/exename"); pp=$(<"/proc/$PPID/ppid")
+  pe=${pe##*/}; pe=${pe%.exe}
+  case $pe in bash|sh|dash|zsh|ksh|mksh|ash|fish|busybox|tcsh|csh) return 1 ;; esac
+  [[ $pp == 1 ]]
+}
+# argv_sha256 変数 引数… — 引数を一つずつ NUL で終えてつないだ物の sha256（送る側と同じ作り方）
+argv_sha256() {
+  local _v=$1 _h; shift
+  if (($#)); then _h=$(printf '%s\0' "$@" | sha256sum); else _h=$(sha256sum </dev/null); fi
+  printf -v "$_v" '%s' "${_h%% *}"
+}
+
+# ---------- JSON ----------
+CTRL_FROM=() CTRL_TO=()
+for ((k = 1; k < 32; k++)); do
+  case $k in 9|10|13) continue ;; esac
+  printf -v _f '\\x%02x' "$k"; printf -v _c "$_f"
+  CTRL_FROM+=("$_c"); printf -v _t '\\u%04x' "$k"; CTRL_TO+=("$_t")
+done
+# jset 変数名 文字列 — JSON の文字列（引用符つき）にして変数へ入れる
+jset() {
+  local _js_s=$2 _js_k
+  _js_s=${_js_s//\\/\\\\}; _js_s=${_js_s//\"/\\\"}
+  _js_s=${_js_s//$'\n'/\\n}; _js_s=${_js_s//$'\r'/\\r}; _js_s=${_js_s//$'\t'/\\t}
+  for _js_k in "${!CTRL_FROM[@]}"; do _js_s=${_js_s//"${CTRL_FROM[_js_k]}"/"${CTRL_TO[_js_k]}"}; done
+  printf -v "$1" '"%s"' "$_js_s"
+}
+fail2() { # 記術が読めない。一行も走らせずに止まる
+  local m; jset m "$2"
+  printf '{"state":"err","line":%s,"note":%s}\n' "$1" "$m"
+  exit 2
+}
+fail2_msg() {
+  local line_number=$1
+  shift
+  msg "$@" || exit 4
+  fail2 "$line_number" "$MSG"
+}
+
+# ---------- 字句 ----------
+# 空白は空白とタブの二つだけ。[[:space:]] は Windows（MSYS）の C ロケールで 0xA0 まで含み、
+# 「ム」（E3 83 A0）の三バイト目を空白と読んだ（2026-12-12 実測）
+SP=$' \t'
+RE_IDENT="^([^${SP}().?=,\"@{}<>|]+)"
+RE_PLAIN='^([^"\\]+)'
+LINE='' POS=0 LNO=0 SRC=() SRCI=0
+ch() { printf -v "$1" '%s' "${LINE:POS:1}"; }
+skip_ws() { while [[ ${LINE:POS:1} == [$SP] ]]; do ((POS++)); done; }
+want() { [[ ${LINE:POS:1} == "$1" ]] || fail2_msg "$LNO" parse_expected_token "$1" "${LINE:POS:1}"; ((POS++)); skip_ws; }
+read_ident() {
+  [[ ${LINE:POS} =~ $RE_IDENT ]] || fail2_msg "$LNO" parse_expected_name "${LINE:POS:1}"
+  printf -v "$1" '%s' "${BASH_REMATCH[1]}"; ((POS += ${#BASH_REMATCH[1]}))
+}
+# 文字列は JSON の書き方（\" \\ \n \t \r \/ \b \f \uXXXX）
+read_str() {
+  [[ ${LINE:POS:1} == '"' ]] || fail2_msg "$LNO" parse_expected_string "${LINE:POS:1}"
+  ((POS++))
+  local out='' c n h
+  while :; do
+    # 引用符と \ の無い所はまとめて読む（一字ずつだと長い命令で二乗に遅くなる）
+    if [[ ${LINE:POS} =~ $RE_PLAIN ]]; then out+=${BASH_REMATCH[1]}; ((POS += ${#BASH_REMATCH[1]})); fi
+    c=${LINE:POS:1}
+    [[ -z $c ]] && fail2_msg "$LNO" parse_unclosed_string
+    if [[ $c == '"' ]]; then ((POS++)); break; fi
+    if [[ $c == '\' ]]; then
+      n=${LINE:POS+1:1}
+      case $n in
+        '"') out+='"' ;; '\') out+='\' ;; '/') out+='/' ;;
+        n) out+=$'\n' ;; t) out+=$'\t' ;; r) out+=$'\r' ;; b) out+=$'\b' ;; f) out+=$'\f' ;;
+        u) h=${LINE:POS+2:4}
+           [[ $h =~ ^[0-9A-Fa-f]{4}$ ]] || fail2_msg "$LNO" parse_unicode_escape '\u'
+           local LC_ALL=C.UTF-8; printf -v h "\\u$h"; out+=$h; LC_ALL=C; ((POS += 4)) ;;
+        *) fail2_msg "$LNO" parse_invalid_escape "\\$n" ;;
+      esac
+      ((POS += 2)); continue
+    fi
+    out+=$c; ((POS++))
+  done
+  printf -v "$1" '%s' "$out"; skip_ws
+}
+# 呼び出し: 名前("文字") か 名前 <<区切り。種類を C_KIND、中身を C_ARG、一字も変えない塊なら C_VERB=1
+parse_call() {
+  local nm; read_ident nm; skip_ws
+  case $nm in
+    sh) C_KIND=sh ;; read|読む) C_KIND=read ;; say|声) C_KIND=say ;; wsl|linux) C_KIND=wsl ;;
+    py|python) C_KIND=py ;; node|js) C_KIND=node ;; write|書く) C_KIND=write ;;
+    *) fail2_msg "$LNO" parse_unknown_call "$nm" ;;
+  esac
+  C_VERB=0 C_BODY='' C_HASBODY=0 C_BLINES=0
+  if [[ $C_KIND == write ]]; then
+    # write("道") <<区切り — 道は文字、書く中身は塊（塊が無ければ、受け手 | write("道") で受け手の出力を書く）
+    want '('; read_str C_ARG; want ')'
+    if [[ ${LINE:POS:2} == '<<' ]]; then read_heredoc; C_BODY=$C_BLOCK C_HASBODY=1; fi
+  elif [[ ${LINE:POS:2} == '<<' ]]; then
+    read_heredoc; C_ARG=$C_BLOCK
+  else
+    want '('; read_str C_ARG; want ')'
+  fi
+}
+# read_heredoc — << 区切り を読む。中身は C_BLOCK、行数は C_BLINES。一字も変えない塊（<<'区切り'）なら C_VERB=1
+read_heredoc() {
+  ((POS += 2)); skip_ws
+  local q=0 d
+  [[ ${LINE:POS:1} == "'" ]] && { q=1; ((POS++)); }
+  [[ ${LINE:POS} =~ ^([A-Za-z_][A-Za-z0-9_]*) ]] || fail2_msg "$LNO" parse_heredoc_delimiter
+  d=${BASH_REMATCH[1]}; ((POS += ${#d}))
+  if ((q)); then [[ ${LINE:POS:1} == "'" ]] || fail2_msg "$LNO" parse_heredoc_quote "$d"; ((POS++)); fi
+  skip_ws; read_block "$d"; C_VERB=$q
+}
+# read_block 区切り — 次の行から、区切りだけの行の前までを一字も変えずに C_ARG へ（行の頭の空白も・# の行も・空の行も残す）
+# 一つの行に塊が二つあれば、書いた順に続けて読む（bash のヒアドキュメントと同じ）
+read_block() {
+  local d=$1 body='' n=0 l t
+  while :; do
+    ((SRCI < ${#SRC[@]})) || fail2_msg "$LNO" parse_unclosed_block "$d"
+    l=${SRC[SRCI]}; ((SRCI++))
+    t=${l#"${l%%[!$SP]*}"}; t=${t%"${t##*[!$SP]}"}
+    [[ $t == "$d" ]] && break
+    if ((n++)); then body+=$'\n'$l; else body=$l; fi
+  done
+  C_BLOCK=$body C_BLINES=$n
+}
+# read_reason 印 — 許しの印（@idem・@pure）には理由が要る。理由の無い許しは、外した柵と同じ（rye-fences）
+read_reason() {
+  [[ ${LINE:POS:1} == '(' ]] || fail2_msg "$LNO" parse_reason_required "$1" "$1"
+  want '('; read_str C_WHY; want ')'
+  local LC_ALL=C.UTF-8 n
+  n=${#C_WHY}
+  ((n >= 10)) || fail2_msg "$LNO" parse_reason_short "$1" "${n}"
+}
+# empty_cmd 種類 中身 — 空の行と注釈（sh・wsl・py は #、node は //）だけなら 0
+empty_cmd() {
+  local l t c='#'
+  [[ $1 == node ]] && c='//'
+  while IFS= read -r l || [[ -n $l ]]; do
+    t=${l#"${l%%[!$SP]*}"}
+    [[ -z $t || $t == "$c"* ]] && continue
+    return 1
+  done <<<"$2"
+  return 0
+}
+check_re() { # 読めない正規表現は走らせる前に止める
+  local rc; grep -Eq -- "$1" </dev/null 2>/dev/null; rc=$?
+  ((rc == 2)) && fail2_msg "$LNO" parse_invalid_regex "$1"; return 0
+}
+
+# ---------- 記術を読む ----------
+N=0 ACTOR=${SVAR_AS:-} SHEBANG=''
+FLOOR=0 LASTBARE=-1 BTXT='' BTL=0 SARGS=()   # 素の bash の塊: 後ろの行の波の下限・いちばん近い塊・読みかけの字と最初の行番号。記術の後ろの引数
+declare -A IDX=()
+NAME=() KIND=() ARG=() RECV=() COND=() AGAIN=() IDEM=() PURE=() TMO=() EXPR=() REJ=() VKIND=() VARG=() DEPS=() WAVE=() SRCL=()
+ARAW=() VRAW=() PIPE=() STRICT=()   # 一字も変えない塊か（本体・@verify）・受け手の出力を標準入力へ渡すか・@strict
+IDEMWHY=() PUREWHY=()                # 許しの印（@idem・@pure）の理由（rye-fences: 理由の無い許しは、外した柵と同じ）
+IN=() BODY=() BRAW=() BLINES=() HASBODY=() EACH=() ISBASH=() BARR=() SVK=() SVA=() SVR=()   # 場所（@in）・write の中身（塊・一字も変えないか・行数・在るか）・一行ごと（|*）
+RE_INTERP="\\{([^${SP}{}.]+)\\.(out|err|state|code|path)\\}"
+RE_ACTOR="^As[${SP}]+(.+),[${SP}]*plz\\.?\$"
+
+refs_of() { # 文字の中の {名.欄} を名前のまま並べる
+  local rest=$1; REFS=()
+  while [[ $rest =~ $RE_INTERP ]]; do REFS+=("${BASH_REMATCH[1]}"); rest=${rest#*"${BASH_REMATCH[0]}"}; done
+}
+
+parse_stmt() {
+  local i=$N
+  NAME[i]='' KIND[i]='' ARG[i]='' RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$LNO
+  ARAW[i]=0 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]=''
+  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0
+  local m c
+  while [[ ${LINE:POS:1} == '@' ]]; do
+    ((POS++)); read_ident m; skip_ws
+    case $m in
+      idem) IDEM[i]=1; read_reason idem; IDEMWHY[i]=$C_WHY ;;
+      pure) PURE[i]=1; read_reason pure; PUREWHY[i]=$C_WHY ;;
+      strict) STRICT[i]=1 ;;
+      'in') want '('; read_str IN[i]; want ')' ;;
+      serve) want '('; parse_call; SVK[i]=$C_KIND SVA[i]=$C_ARG SVR[i]=$C_VERB; want ')' ;;
+      timeout) want '('
+        [[ ${LINE:POS} =~ ^([0-9]+(\.[0-9]+)?) ]] || fail2_msg "$LNO" parse_timeout_seconds
+        TMO[i]=${BASH_REMATCH[1]}; ((POS += ${#BASH_REMATCH[1]})); skip_ws; want ')' ;;
+      expect) want '('; read_str EXPR[i]; want ')'; check_re "${EXPR[i]}" ;;
+      reject) want '('; read_str REJ[i]; want ')'; check_re "${REJ[i]}" ;;
+      verify) want '('; parse_call; VKIND[i]=$C_KIND VARG[i]=$C_ARG VRAW[i]=$C_VERB; want ')' ;;
+      *) fail2_msg "$LNO" parse_unknown_annotation "$m" ;;
+    esac
+  done
+  local nm t
+  read_ident nm; skip_ws; want '='
+  [[ $nm == _ ]] && fail2_msg "$LNO" parse_reserved_name
+  [[ -n ${IDX[$nm]+x} ]] && fail2_msg "$LNO" parse_duplicate_name "$nm"
+  read_ident t
+  local after=$POS; skip_ws
+  if [[ ${LINE:POS:1} == '(' || ${LINE:POS:2} == '<<' ]]; then
+    POS=$((after - ${#t})); parse_call
+  else
+    POS=$after
+    if [[ ${LINE:POS:2} == '?.' ]]; then COND[i]=1; ((POS += 2))
+    elif [[ ${LINE:POS:1} == '.' ]]; then ((POS++))
+    else
+      skip_ws
+      # 長い方から読む（?|* → ?| → |* → |）
+      if [[ ${LINE:POS:3} == '?|*' ]]; then COND[i]=1 EACH[i]=1; ((POS += 3))
+      elif [[ ${LINE:POS:2} == '?|' ]]; then COND[i]=1 PIPE[i]=1; ((POS += 2))
+      elif [[ ${LINE:POS:2} == '|*' ]]; then EACH[i]=1; ((POS += 2))
+      elif [[ ${LINE:POS:1} == '|' ]]; then PIPE[i]=1; ((POS++))
+      else fail2_msg "$LNO" parse_expected_call "${LINE:POS:1}"; fi
+      skip_ws
+    fi
+    [[ -n ${IDX[$t]+x} ]] || fail2_msg "$LNO" parse_undefined_name "$t"
+    RECV[i]=${IDX[$t]}
+    parse_call
+  fi
+  KIND[i]=$C_KIND ARG[i]=$C_ARG ARAW[i]=$C_VERB
+  if [[ $C_KIND == write ]]; then
+    ARAW[i]=0 BODY[i]=$C_BODY BRAW[i]=$C_VERB BLINES[i]=$C_BLINES HASBODY[i]=$C_HASBODY
+    ((PIPE[i] + HASBODY[i] == 1)) || fail2_msg "$LNO" parse_write_source
+    ((PURE[i])) && fail2_msg "$LNO" parse_write_pure
+    [[ -n ${ARG[i]} ]] || fail2_msg "$LNO" parse_write_empty_path
+  fi
+  if ((EACH[i])) && [[ $C_KIND != sh && $C_KIND != wsl && $C_KIND != py && $C_KIND != node ]]; then
+    fail2_msg "$LNO" parse_each_call
+  fi
+  if [[ -n ${SVK[i]} ]]; then
+    [[ $C_KIND == sh || $C_KIND == wsl || $C_KIND == py || $C_KIND == node ]] || fail2_msg "$LNO" parse_serve_call
+    [[ ${SVK[i]} == say || ${SVK[i]} == write ]] && fail2_msg "$LNO" parse_serve_check_kind
+    ((EACH[i] || PIPE[i])) && fail2_msg "$LNO" parse_serve_pipe
+    if [[ ${SVK[i]} != read ]] && empty_cmd "${SVK[i]}" "${SVA[i]}"; then
+      fail2_msg "$LNO" parse_serve_empty_check
+    fi
+  fi
+  if ((PIPE[i])) && [[ $C_KIND == say || $C_KIND == read ]]; then fail2_msg "$LNO" parse_pipe_call; fi
+  if ((STRICT[i])) && [[ $C_KIND != sh && $C_KIND != wsl ]]; then fail2_msg "$LNO" parse_strict_call; fi
+  # rye-fences: 一度も走らない柵を緑にしない。空の行と注釈だけの命令は、走っても何も確かめない
+  if [[ $C_KIND != say && $C_KIND != read && $C_KIND != write ]] && empty_cmd "$C_KIND" "${ARG[i]}"; then
+    fail2_msg "$LNO" parse_empty_command
+  fi
+  if [[ -n ${VKIND[i]} ]]; then
+    [[ ${VKIND[i]} == say ]] && fail2_msg "$LNO" parse_verify_say
+    [[ ${VKIND[i]} == write ]] && fail2_msg "$LNO" parse_verify_write
+    if [[ ${VKIND[i]} != read ]] && empty_cmd "${VKIND[i]}" "${VARG[i]}"; then
+      fail2_msg "$LNO" parse_verify_empty
+    fi
+  fi
+  if [[ ${LINE:POS:7} == '.again(' ]]; then
+    ((POS += 7)); skip_ws
+    [[ ${LINE:POS} =~ ^([0-9]+) ]] || fail2_msg "$LNO" parse_again_count
+    AGAIN[i]=${BASH_REMATCH[1]}; ((POS += ${#BASH_REMATCH[1]})); skip_ws; want ')'
+    ((IDEM[i])) || fail2_msg "$LNO" parse_again_idem
+    [[ -z ${SVK[i]} ]] || fail2_msg "$LNO" parse_again_serve
+  fi
+  skip_ws
+  [[ $POS -lt ${#LINE} ]] && fail2_msg "$LNO" parse_trailing_input "${LINE:POS}"
+  # 待つ相手: 受け手と、命令の字・場所・書く中身（埋める塊だけ）・読み戻しの中で読んだ行
+  local deps=() r w=$FLOOR d src
+  ((RECV[i] >= 0)) && deps+=("${RECV[i]}")
+  for src in arg dir body; do
+    REFS=()
+    case $src in
+      arg) ((ARAW[i])) || refs_of "${ARG[i]}" ;;
+      dir) refs_of "${IN[i]}" ;;
+      body) ((BRAW[i])) || refs_of "${BODY[i]}" ;;
+    esac
+    for r in "${REFS[@]}"; do
+      if [[ $r == _ ]]; then ((RECV[i] >= 0)) || fail2_msg "$LNO" parse_missing_receiver; continue; fi
+      [[ -n ${IDX[$r]+x} ]] || fail2_msg "$LNO" parse_undefined_name "$r"
+      deps+=("${IDX[$r]}")
+    done
+  done
+  # 読み戻し（@verify）と、起きたかの確かめ（@serve）の中で読んだ行。{_.…} はその行自身
+  for src in verify serve; do
+    REFS=()
+    case $src in
+      verify) ((VRAW[i])) || refs_of "${VARG[i]}" ;;
+      serve) ((SVR[i])) || refs_of "${SVA[i]}" ;;
+    esac
+    for r in "${REFS[@]}"; do
+      [[ $r == _ ]] && continue
+      [[ -n ${IDX[$r]+x} ]] || fail2_msg "$LNO" parse_undefined_name "$r"
+      deps+=("${IDX[$r]}")
+    done
+  done
+  DEPS[i]="${deps[*]}"
+  for d in "${deps[@]}"; do ((WAVE[d] + 1 > w)) && w=$((WAVE[d] + 1)); done
+  WAVE[i]=$w NAME[i]=$nm IDX[$nm]=$i
+  ((N++))
+}
+
+# ---------- 素の bash（svar は bash の上位互換。svar の文でない行は、一字も変えずに bash へ渡す） ----------
+# 名乗りの行（As 名前, plz.）が無いファイルは、丸ごと素の bash（svar の文を探さない。今ある bash の台本は、例外なくそのまま走る）。
+# 名乗りの行がある記術では、次の形の行を svar の文として読む（bash より先に読む）:
+#   (b) 名 = 何か(   (c) 名 = 受け手 演算子 何か(   (d) (b)(c) の ( の代わりに << は、知っている呼び出しの時だけ
+#   (a) @＋英小文字で始まり、後ろに (b)〜(d) の形がある行（印つきの文）
+# どれも = の前後に空白が要る（name=value は bash の代入）。この形の行は、bash としては構文エラーか、まず書かない行
+CALLS='sh|wsl|linux|py|python|node|js|read|読む|say|声|write|書く'
+ID="[^${SP}().?=,\"@{}<>|]+"
+OPS='\?\|\*|\?\||\|\*|\||\?\.|\.'
+B1="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*\\("
+B2="${ID}[${SP}]+=[${SP}]+(${CALLS})[${SP}]*<<"
+B3="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*(${OPS})[${SP}]*${ID}[${SP}]*\\("
+B4="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*(${OPS})[${SP}]*(${CALLS})[${SP}]*<<"
+RE_ST="^(${B1}|${B2}|${B3}|${B4})"
+RE_STA="^@[a-z]+.*[${SP})](${B1}|${B2}|${B3}|${B4})"
+RE_OPEN='unexpected EOF|unexpected end of file|here-document at line'
+is_stmt() { [[ $1 =~ $RE_ST || $1 =~ $RE_STA ]]; }
+# bare_complete — 続いている素の bash が、文として閉じているか（引用・複合文・ヒアドキュメント・行末の \ の途中でないか）。
+# 途中なら、svar の文に見える行も bash の字（ヒアドキュメントの中身など）として、その塊へ続ける
+bare_complete() {
+  ((BTL)) || return 0
+  # 行末の \ は次の行へ続く（bash -n は、\ で終わる台本を通してしまう）。末尾の \ が奇数本なら、途中
+  local t=${BTXT##*[!\\]} e
+  ((${#t} % 2)) && return 1
+  e=$(bash -n <<<"$BTXT" 2>&1)
+  [[ ! $e =~ $RE_OPEN ]]
+}
+# flush_bare — 続いていた素の bash を、一つの行（塊）にする。前の全部が終わってから走り、後ろの全部を待たせる（書いた順を守る）
+flush_bare() {
+  ((BTL)) || return 0
+  local body=$BTXT l0=$BTL i=$N k w=0
+  BTXT='' BTL=0
+  empty_cmd sh "$body" && return 0
+  [[ -z ${IDX["bash:$l0"]+x} ]] || fail2_msg "$l0" parse_duplicate_name "bash:$l0"
+  NAME[i]="bash:$l0" KIND[i]=sh ARG[i]=$body RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$l0
+  ARAW[i]=1 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]=''
+  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=1 BARR[i]=$LASTBARE DEPS[i]='' SVK[i]='' SVA[i]='' SVR[i]=0
+  for ((k = 0; k < i; k++)); do ((WAVE[k] + 1 > w)) && w=$((WAVE[k] + 1)); done
+  WAVE[i]=$w IDX["bash:$l0"]=$i
+  FLOOR=$((w + 1)) LASTBARE=$i
+  ((N++))
+}
+
+load() {
+  local text raw started=0
+  # $(<ファイル) は末尾の改行（Git Bash では CR LF の CR も）を外すので、目印を足して一字も落とさずに読む
+  if [[ $1 == - ]]; then text=$(cat; printf x); else [[ -r $1 ]] || fail2_msg 0 parse_unreadable_file "$1"; text=$(cat -- "$1"; printf x); fi
+  text=${text%x}
+  local crlf=0; [[ $text == *$'\r\n'* ]] && crlf=1
+  # CRLF だけを LF にする。単独の CR は残す（塊の途中でも、ファイルの終わりでも。一字も変えない）
+  text=${text//$'\r\n'/$'\n'}
+  while [[ $text == *$'\n' ]]; do text=${text%$'\n'}; done
+  # 行を並びに読んでから順に進む（塊 <<区切り は、続く行をその場で読み進めるので）
+  mapfile -t SRC <<<"$text"
+  SRCI=0
+  while ((SRCI < ${#SRC[@]})); do
+    raw=${SRC[SRCI]}; ((SRCI++)); LNO=$SRCI
+    LINE=$raw
+    LINE=${LINE#"${LINE%%[!$SP]*}"}; LINE=${LINE%"${LINE##*[!$SP]}"}
+    if ((!started)); then
+      # 名乗りは、空の行と注釈を除いた最初の文。--as か SVAR_AS で名乗っていれば、無くてもよい（素の bash の台本がそのまま通る）
+      [[ -z $LINE ]] && continue
+      if ((LNO == 1)) && [[ $LINE == '#!'* ]]; then SHEBANG=${LINE#'#!'}; continue; fi
+      [[ $LINE == '#'* ]] && continue
+      started=1
+      if [[ $LINE =~ $RE_ACTOR ]]; then
+        [[ -z $ACTOR || $ACTOR == "${BASH_REMATCH[1]}" ]] || fail2_msg "$LNO" parse_actor_conflict "$ACTOR" "${BASH_REMATCH[1]}"
+        ACTOR=${BASH_REMATCH[1]}; continue
+      fi
+      [[ -n $ACTOR ]] || fail2_msg "$LNO" parse_no_actor
+      # 名乗りの行が無いファイルは、丸ごと素の bash。svar の文を探さず、ここから終わりまでを一字も変えずに一つの塊にする
+      local k; BTXT=$raw BTL=$LNO
+      for ((k = SRCI; k < ${#SRC[@]}; k++)); do BTXT+=$'\n'${SRC[k]}; done
+      # 元のファイルが、いま読んだ字と一字も違わない（CRLF を直していない）なら、写しではなく元の道で走らせる。
+      # $0 と BASH_SOURCE が台本自身を指すので、台本の隣の物を読む bash の台本がそのまま通る
+      if [[ $1 != - && -f $1 ]] && ((!crlf)); then
+        PURE_ORIG=$1
+        [[ -n $SVAR_IN && $PURE_ORIG != /* && ! $PURE_ORIG =~ ^[A-Za-z]:[\\/] ]] && PURE_ORIG=$PWD/$PURE_ORIG
+      fi
+      break
+    fi
+    if is_stmt "$LINE" && bare_complete; then
+      flush_bare; POS=0; parse_stmt
+    elif ((BTL)); then
+      BTXT+=$'\n'$raw
+    elif [[ -n $LINE && $LINE != '#'* ]]; then
+      BTXT=$raw BTL=$LNO
+    fi
+  done
+  flush_bare
+  [[ -n $ACTOR ]] || fail2_msg 0 parse_no_actor
+}
+
+# ---------- 走らせる ----------
+W=''
+PURE_ORIG=''   # 名乗りの行が無いファイルの、元の道（その道のまま bash に渡す）
+interp() { # interp 結果の変数 文字 自分 受け手 [読む側の種類]
+  local rest=$2 out='' m nm f j v
+  while [[ $rest =~ $RE_INTERP ]]; do
+    m=${BASH_REMATCH[0]} nm=${BASH_REMATCH[1]} f=${BASH_REMATCH[2]}
+    out+=${rest%%"$m"*}; rest=${rest#*"$m"}
+    if [[ $nm == _ ]]; then j=$4; else j=${IDX[$nm]}; fi
+    if [[ $f == path ]]; then
+      # 値を命令の字へ埋めずに、切る前の全文が入ったファイルの道を渡す（読む側から開ける形で）
+      path_for "${5:-sh}" "$W/$j.out" v
+    else
+      v=''; [[ -f $W/$j.$f ]] && v=$(<"$W/$j.$f")
+      # 末尾の改行と CR は、どの機体でも同じに外す（Git Bash の $(…) は CR LF の CR も外し、Linux は残す。台帳 #14）
+      while [[ $v == *$'\r' || $v == *$'\n' ]]; do v=${v%?}; done
+    fi
+    out+=$v
+  done
+  printf -v "$1" '%s' "$out$rest"
+}
+# C のままの cygpath は ASCII の外の字を黙って落とす（実測: 「sp ace 日本」が「sp ace 」になる）。道を変える時だけ UTF-8 にする
+wpath() { LC_ALL=C.UTF-8 cygpath -m -- "$1"; }
+to_mnt() { # Windows の道を WSL の /mnt の道にする
+  local p; p=$(wpath "$1") || return 1
+  [[ $p =~ ^([A-Za-z]):(/.*)$ ]] || return 1
+  local d=${BASH_REMATCH[1]}; printf -v "$2" '/mnt/%s%s' "${d,,}" "${BASH_REMATCH[2]}"
+}
+# path_for 種類 道 変数 — その呼び出しの中から開ける形の道（sh は POSIX、Windows の py・node は C:/…、wsl は /mnt/…）
+path_for() {
+  local _pf=$2
+  if ((ONWIN)); then
+    case $1 in
+      py|node) _pf=$(wpath "$2") ;;
+      wsl) to_mnt "$2" _pf || _pf=$2 ;;
+    esac
+  fi
+  printf -v "$3" '%s' "$_pf"
+}
+# find_interp 種類 変数 — py・node の道具の道を探す。SVAR_PYTHON / SVAR_NODE があればそれ。
+# Windows の Microsoft Store の殻（WindowsApps の下）は、呼ぶと返らないことがあるので外す
+find_interp() {
+  local _fi_env='' _fi_c _fi_p _fi_list=()
+  case $1 in
+    py) _fi_env=${SVAR_PYTHON:-}; _fi_list=(python3 python py) ;;
+    node) _fi_env=${SVAR_NODE:-}; _fi_list=(node) ;;
+  esac
+  if [[ -n $_fi_env ]]; then printf -v "$2" '%s' "$_fi_env"; return 0; fi
+  for _fi_c in "${_fi_list[@]}"; do
+    _fi_p=$(type -P "$_fi_c") || continue
+    [[ $_fi_p == *WindowsApps* ]] && continue
+    printf -v "$2" '%s' "$_fi_p"; return 0
+  done
+  return 1
+}
+# run_call 種類 中身 置き場の頭 行の名 秒 [標準入力] [strict] [場所] — 境目を越えるのは道だけ。中身は必ずファイルで渡す
+run_call() {
+  local kind=$1 arg=$2 P=$3 nm=$4 tmo=$5 inp=${6:-/dev/null} strict=${7:-0} dir=${8:-} rc
+  : >"$P.err"
+  if [[ -n $dir && ! -d $dir ]]; then
+    msg rt_workdir_err "$nm" "$dir"
+    printf '%s\n' "$MSG" >"$P.err"
+    : >"$P.out"; printf '%s' 126 >"$P.code"; return
+  fi
+  case $kind in
+    say) printf '%s' "$arg" >"$P.out"; rc=0 ;;
+    read) local reader; reader=(cat -- "$arg")
+      [[ -n $tmo ]] && reader=(timeout -k 1 "$tmo" "${reader[@]}")
+      ( [[ -z $dir ]] || cd -- "$dir" || exit 126; "${reader[@]}" ) >"$P.out" 2>"$P.err"; rc=$? ;;
+    write)
+      # 同じ場所に一時ファイルを書いてから置き換え、置いた物を読み戻して sha256 を照らす。合って初めて ok
+      ( [[ -z $dir ]] || cd -- "$dir" || exit 126
+        # 書く先がリンクなら、リンクを置き換えずに、指している先へ書く
+        dst=$arg
+        if [[ -L $arg ]]; then dst=$(readlink -f -- "$arg") && [[ -n $dst ]] || { msg rt_write_link "$nm" "$arg"; printf '%s\n' "$MSG" >&2; exit 1; }; fi
+        d=$(dirname -- "$dst") && mkdir -p -- "$d" || exit 1
+        if [[ -e $dst && ! -f $dst ]]; then msg rt_write_regular "$nm" "$arg"; printf '%s\n' "$MSG" >&2; exit 1; fi
+        tmp=$d/.svar.$$.$RANDOM
+        cat <"$inp" >"$tmp" || { rm -f -- "$tmp"; exit 1; }
+        [[ -e $dst ]] && chmod --reference="$dst" -- "$tmp" 2>/dev/null
+        mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; exit 1; }
+        a=$(sha256sum <"$inp"); b=$(sha256sum <"$dst"); a=${a%% *}; b=${b%% *}
+        if [[ -z $a || $a != "$b" ]]; then msg rt_write_mismatch "$nm"; printf '%s\n' "$MSG" >&2; exit 1; fi
+        n=$(wc -c <"$dst")
+        printf '{"bytes":%s,"sha256":"%s"}' "$((n))" "$a" >"$P.wrote"
+        printf '%s\n' "$arg"
+      ) >"$P.out" 2>"$P.err"; rc=$? ;;
+    sh|wsl|py|node)
+      local src=$P.cmd
+      case $kind in py) src=$P.py ;; node) src=$P.js ;; esac
+      # @strict: 途中の失敗とパイプの途中の失敗で止まる（pytest | tail の 0 で失敗が隠れない）
+      if ((strict)); then printf 'set -euo pipefail\n%s\n' "$arg" >"$src"; else printf '%s\n' "$arg" >"$src"; fi
+      local runner=(bash "$P.cmd") shown=$P.cmd
+      # 名乗りの行が無いファイルは、写しではなく元の道で走らせる（エラーの文にも元の道が出る）
+      [[ $kind == sh && -n $PURE_ORIG ]] && runner=(bash "$PURE_ORIG") shown=''
+      # 記術の後ろの引数は、bash の $1… になる（素の bash の塊と sh。境目は通らない）
+      [[ $kind == sh || $kind == wsl ]] && runner+=("${SARGS[@]}")
+      if [[ $kind == wsl && $ONWIN == 1 ]]; then
+        local lp
+        if ! to_mnt "$P.cmd" lp; then
+          msg rt_wsl_path "$nm" "$P.cmd"
+          printf '%s\n' "$MSG" >"$P.err"
+          : >"$P.out"; printf '%s' 126 >"$P.code"; return
+        fi
+        # -e は、引数をシェルに通さずにそのまま渡す（-- は引用せずにつなぎ直す。台帳 #5）。空白や日本語の入った道も、引数も、そのまま届く
+        runner=(wsl.exe ${SVAR_WSL_DISTRO:+-d "$SVAR_WSL_DISTRO"} -e bash "$lp" "${SARGS[@]}"); shown=$lp
+      elif [[ $kind == py || $kind == node ]]; then
+        # 中身はファイルで渡す（-c で渡さない）。Windows のネイティブの道具には C:/… の形の道を渡す
+        local exe f=$src
+        if ! find_interp "$kind" exe; then
+          local hint=SVAR_PYTHON; [[ $kind == node ]] && hint=SVAR_NODE
+          msg rt_interpreter_missing "$nm" "$kind" "$hint"
+          printf '%s\n' "$MSG" >"$P.err"
+          : >"$P.out"; printf '%s' 127 >"$P.code"; return
+        fi
+        ((ONWIN)) && f=$(wpath "$src")
+        if [[ $kind == py ]]; then runner=("$exe" -X utf8 "$f"); else runner=("$exe" "$f"); fi
+        shown=$f
+      fi
+      [[ -n $tmo ]] && runner=(timeout -k 1 "$tmo" "${runner[@]}")
+      ( [[ -z $dir ]] || cd -- "$dir" || exit 126
+        MSYS_NO_PATHCONV=1 "${CHILD_LC[@]}" "${runner[@]}" ) >"$P.out" 2>"$P.err" <"$inp"; rc=$?
+      if [[ -s $P.err && -n $shown ]]; then local e; e=$(<"$P.err"); printf '%s\n' "${e//"$shown"/svar:$nm}" >"$P.err"; fi ;;
+  esac
+  printf '%s' "$rc" >"$P.code"
+}
+put() { printf '%s' "$3" >"$W/$1.$2"; }
+# judge 行 置き場の頭 — 終了コードと出力から状態を決める（JST・JREASON）。状態は観測が決める
+judge() {
+  local i=$1 P=$2 rc; rc=$(<"$P.code"); JREASON=''
+  if [[ $rc == 0 ]]; then
+    JST=ok
+    if [[ -n ${EXPR[i]} ]] && ! grep -Eq -- "${EXPR[i]}" "$P.out"; then msg rt_expect_failed; JST=err JREASON=$MSG; fi
+    if [[ $JST == ok && -n ${REJ[i]} ]] && grep -Eq -- "${REJ[i]}" "$P.out" "$P.err"; then msg rt_reject_matched; JST=err JREASON=$MSG; fi
+  elif [[ ( $rc == 124 || $rc == 137 ) && -n ${TMO[i]} ]]; then
+    msg rt_timeout; JST=unknown JREASON=$MSG
+  else
+    msg rt_exit_code "$rc"; JST=err JREASON=$MSG
+  fi
+}
+# run_verify 行 場所 — 読み戻し（@verify）。通れば 0。読むだけなので、何度やってもよい
+run_verify() {
+  local i=$1 P=$W/$1 vcmd
+  if ((VRAW[i])); then vcmd=${VARG[i]}; else interp vcmd "${VARG[i]}" "$i" "$i" "${VKIND[i]}"; fi
+  run_call "${VKIND[i]}" "$vcmd" "$P.v" "${NAME[i]}:verify" "${TMO[i]}" /dev/null 0 "$2"
+  if [[ $(<"$P.v.code") == 0 ]]; then put "$i" verified true; return 0; fi
+  put "$i" verified false; return 1
+}
+
+# ---------- 一行ごと（|*）: 受け手の出力の一行ごとに、同じ命令を並列で走らせる ----------
+# each_item 行 命令 置き場の頭 場所 項目 番号 — 一項目を走らせる（& で呼ぶ）。項目は引数にも命令の字にも埋めず、
+# 環境変数 SVAR_ITEM・SVAR_INDEX と標準入力で渡す。やり直し（@idem の .again）は項目ごと
+each_item() {
+  local i=$1 cmd=$2 Q=$3 dir=$4 t=0
+  export SVAR_ITEM=$5 SVAR_INDEX=$6 WSLENV=SVAR_ITEM:SVAR_INDEX${WSLENV:+:$WSLENV}
+  printf '%s\n' "$5" >"$Q.in"
+  while :; do
+    ((t++))
+    run_call "${KIND[i]}" "$cmd" "$Q" "${NAME[i]}[$6]" "${TMO[i]}" "$Q.in" "${STRICT[i]}" "$dir"
+    judge "$i" "$Q"
+    [[ $JST == ok || $t -gt ${AGAIN[i]} ]] && break
+  done
+  printf '%s' "$JST" >"$Q.state"; printf '%s' "$t" >"$Q.tries"
+}
+# run_each 行 命令 場所 — 空の行は項目にしない。行末の CR は外す。結果は入力の順に並べる。
+# 項目が上限（SVAR_EACH_MAX）を超えたら、一つも走らせない。0 個なら起こさない（何も走らなかった物を ok と言わない）
+run_each() {
+  local i=$1 cmd=$2 dir=$3 P=$W/$1 r=${RECV[$1]} items=() l k n running=0
+  while IFS= read -r l || [[ -n $l ]]; do l=${l%$'\r'}; [[ -n $l ]] && items+=("$l"); done <"$W/$r.out"
+  n=${#items[@]}
+  : >"$P.out"; : >"$P.err"; EST='' EREASON=''; put "$i" tries 0
+  if ((n == 0)); then
+    put "$i" code ''; put "$i" items '{"total":0}'
+    msg rt_no_items "${NAME[r]}"; EST=skipped EREASON=$MSG; return
+  fi
+  if ((n > SVAR_EACH_MAX)); then
+    put "$i" code ''; put "$i" items "{\"total\":$n,\"ran\":0}"
+    msg rt_item_limit "$n" "$SVAR_EACH_MAX"; EST=err EREASON=$MSG; return
+  fi
+  for ((k = 0; k < n; k++)); do
+    each_item "$i" "$cmd" "$P.e$k" "$dir" "${items[k]}" "$k" &
+    ((++running >= SVAR_PAR)) && { wait -n; ((running--)); }
+  done
+  wait
+  local nok=0 nerr=0 nunk=0 s bad='' it mt=1 t c
+  for ((k = 0; k < n; k++)); do
+    s=$(<"$P.e$k.state"); t=$(<"$P.e$k.tries"); ((t > mt)) && mt=$t
+    case $s in ok) ((nok++)) ;; unknown) ((nunk++)) ;; *) ((nerr++)) ;; esac
+    if [[ $s != ok ]] && ((nerr + nunk <= 5)); then jset it "${items[k]}"; bad+="{\"index\":$k,\"item\":$it,\"state\":\"$s\"},"; fi
+    # 項目の出力が改行で終わっていなければ、改行を一つ足す（次の項目と混ざらないように）
+    if [[ -s $P.e$k.out ]]; then cat "$P.e$k.out" >>"$P.out"; c=$(tail -c 1 "$P.e$k.out"); [[ -z $c ]] || printf '\n' >>"$P.out"; fi
+    if [[ -s $P.e$k.err ]]; then cat "$P.e$k.err" >>"$P.err"; c=$(tail -c 1 "$P.e$k.err"); [[ -z $c ]] || printf '\n' >>"$P.err"; fi
+  done
+  put "$i" items "{\"total\":$n,\"ok\":$nok,\"err\":$nerr,\"unknown\":$nunk,\"not_ok\":[${bad%,}]}"
+  put "$i" tries "$mt"
+  if ((nerr)); then msg rt_items_failed "$n" "$nerr"; EST=err EREASON=$MSG; put "$i" code 1
+  elif ((nunk)); then msg rt_items_timed_out "$n" "$nunk"; EST=unknown EREASON=$MSG; put "$i" code 124
+  else EST=ok; put "$i" code 0; fi
+}
+
+# ---------- 起こしたままにする（@serve）: 複数のシェルが同時に生きて、互いに渡し合う ----------
+# serve_line 行 命令 場所 — 命令を裏で起こし、確かめ（@serve の中の呼び出し）が通ったら「起きた」として先へ進む。
+# 起こした物は、全部の行が終わった時（と、svar が途中で終わる時）に必ず止める。起こしっぱなしにしない
+serve_line() {
+  local i=$1 cmd=$2 dir=$3 P=$W/$1 lim=${TMO[$1]:-$SVAR_SERVE_WAIT} pid scmd end now left ptmo
+  EST='' EREASON=''
+  us_of left "$lim"; now_us now; end=$((now + left))
+  set -m   # 裏の仕事を、自分のプロセスの組にする（止める時に、子も孫もまとめて止める）
+  run_call "${KIND[i]}" "$cmd" "$P" "${NAME[i]}" '' /dev/null "${STRICT[i]}" "$dir" >/dev/null 2>&1 &
+  pid=$!
+  set +m
+  put "$i" pid "$pid"
+  guard_service "$pid"
+  if ((SVR[i])); then scmd=${SVA[i]}; else interp scmd "${SVA[i]}" "$i" "$i" "${SVK[i]}"; fi
+  while :; do
+    if [[ -f $P.code ]]; then
+      # 起きる前に終わった。残した子が居るかもしれないので、組ごと止める
+      msg rt_serve_early_exit "$(<"$P.code")"; EST=err EREASON=$MSG; stop_one "$i"; return
+    fi
+    now_us now; left=$((end - now))
+    if ((left <= 0)); then
+      stop_one "$i"
+      msg rt_serve_wait "$lim"; EST=err EREASON=$MSG; return
+    fi
+    # 確かめも、締切の残りまでしか待たない（締切を過ぎて通った確かめを「起きた」にしない）
+    ((left > 10000000)) && left=10000000
+    printf -v ptmo '%d.%06d' "$((left / 1000000))" "$((left % 1000000))"
+    run_call "${SVK[i]}" "$scmd" "$P.s" "${NAME[i]}:serve" "$ptmo" /dev/null 0 "$dir"
+    if [[ $(<"$P.s.code") == 0 ]]; then
+      now_us now
+      if ((now >= end)); then
+        stop_one "$i"; msg rt_serve_wait "$lim"; EST=err EREASON=$MSG; return
+      fi
+      # 確かめが通った後で、起こした物がまだ生きているかを見直す（確かめの間に終わっていたら「起きた」と言わない）
+      if [[ -e $P.code ]]; then
+        msg rt_serve_early_exit "$(<"$P.code")"; EST=err EREASON=$MSG; stop_one "$i"; return
+      fi
+      EST=ok; put "$i" code ''; return
+    fi
+    sleep 0.2
+  done
+}
+us_of() { # us_of 変数 秒（整数か小数）— マイクロ秒にする
+  local _s=$2 _a _b=''
+  _a=${_s%%.*}; [[ $_s == *.* ]] && _b=${_s#*.}; _b=${_b}000000
+  printf -v "$1" '%s' "$((10#${_a:-0} * 1000000 + 10#${_b:0:6}))"
+}
+now_us() { local _t=$EPOCHREALTIME; printf -v "$1" '%s' "${_t/[.,]/}"; }
+# guard_service 組 — svar 自身が殺された時（KILL は受け止められない）にも、起こした物を残さないための見張り。
+# svar が居なくなったら、その組を TERM し、2 秒待って残っていれば KILL する。組が先に消えたら見張りも終わる
+guard_service() {
+  local g=$1 me=$$ k
+  ( trap '' TERM INT HUP
+    cd / 2>/dev/null
+    while kill -0 "$me" 2>/dev/null; do
+      kill -0 -- "-$g" 2>/dev/null || exit 0
+      sleep 0.5
+    done
+    kill -TERM -- "-$g" 2>/dev/null || exit 0
+    for ((k = 0; k < 20; k++)); do kill -0 -- "-$g" 2>/dev/null || exit 0; sleep 0.1; done
+    kill -KILL -- "-$g" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+}
+stop_one() { # stop_one 行 — 起こした物を止める（組ごと TERM。2 秒待って残っていれば KILL し、消えたのを見届ける）
+  local P=$W/$1 pid k
+  [[ -f $P.pid ]] || return 0
+  pid=$(<"$P.pid"); rm -f "$P.pid"
+  kill -TERM -- "-$pid" 2>/dev/null
+  for ((k = 0; k < 20; k++)); do kill -0 -- "-$pid" 2>/dev/null || return 0; sleep 0.1; done
+  kill -KILL -- "-$pid" 2>/dev/null
+  for ((k = 0; k < 20; k++)); do kill -0 -- "-$pid" 2>/dev/null || return 0; sleep 0.1; done
+  return 0
+}
+stop_left() { # svar が途中で終わる時も、起こした物を残さない（EXIT の trap から呼ぶ）
+  local p
+  for p in "$W"/*.pid; do [[ -f $p ]] || continue; p=${p##*/}; stop_one "${p%.pid}"; done
+}
+stop_services() { # 全部の行が終わったら、起こした物を書いた順に止めて、止めた時の出力を声にする
+  local i o e n m TRUNC extra died
+  for ((i = 0; i < N; i++)); do
+    [[ -f $W/$i.pid ]] || continue
+    # 止める前に自分で終わっていた物は「止めた」と言わない（後ろの行は、それ無しで走ったかもしれない）
+    died=''; [[ -s $W/$i.code ]] && died=$(<"$W/$i.code")
+    stop_one "$i"
+    TRUNC='' extra=''
+    clip_field o "$i" out; clip_field e "$i" err
+    jset o "$o"; jset e "$e"; jset n "${NAME[i]}"
+    [[ -n $TRUNC ]] && extra=",\"truncated\":{${TRUNC%,}}"
+    if [[ -n $died ]]; then
+      put "$i" state err
+      msg rt_serve_died "$died"; jset m "$MSG"
+      printf '{"line":%s,"name":%s,"state":"err","stopped":false,"exited":%s,"note":%s,"out":%s,"err":%s%s}\n' "${SRCL[i]}" "$n" "$died" "$m" "$o" "$e" "$extra"
+    else
+      put "$i" stopped true
+      printf '{"line":%s,"name":%s,"stopped":true,"out":%s,"err":%s%s}\n' "${SRCL[i]}" "$n" "$o" "$e" "$extra"
+    fi
+  done
+}
+
+# ---------- --again: 前の走りの続きから ----------
+# 前の走りで ok だった行は、同じ仕事（記術の字・起こした場所・読む相手の結果が同じ）なら走らせ直さない。
+# 前に「送ったまで」（unknown）だった行は、読み戻し（@verify）が今回通れば ok。通らなければ @idem の時だけ送り直す。
+# err と skipped の行、字や読む相手が変わった行は、ふつうに走らせる。
+declare -A PREV=()
+load_prev() {
+  local f n
+  [[ -d $AGAIN_FROM ]] || fail2_msg 0 rt_again_missing "$AGAIN_FROM"
+  for f in "$AGAIN_FROM"/*.name; do
+    [[ -f $f ]] || continue
+    n=$(<"$f"); f=${f##*/}; PREV[$n]=${f%.name}
+  done
+  ((${#PREV[@]})) || fail2_msg 0 rt_again_empty "$AGAIN_FROM"
+}
+same_work() { # same_work 行 — 前の走りと同じ仕事か
+  local i=$1 j d dj f k
+  j=${PREV[${NAME[i]}]-}; [[ -n $j ]] || return 1
+  cmp -s "$AGAIN_FROM/$j.tpl" "$W/$i.tpl" || return 1
+  for d in ${DEPS[i]}; do
+    dj=${PREV[${NAME[d]}]-}; [[ -n $dj ]] || return 1
+    for f in state code out err; do cmp -s "$AGAIN_FROM/$dj.$f" "$W/$d.$f" || return 1; done
+  done
+  # 素の bash の塊は、前の行の副作用に寄りかかっているかもしれない。前の行が一つでも走り直したなら、塊も走り直す。
+  # 塊の後ろの行も同じ（いちばん近い前の塊が走り直したなら、走り直す）
+  if ((ISBASH[i])); then
+    for ((k = 0; k < i; k++)); do [[ -f $W/$k.reused ]] || return 1; done
+  elif ((BARR[i] >= 0)); then
+    [[ -f $W/${BARR[i]}.reused ]] || return 1
+  fi
+  return 0
+}
+keep_prev() { # keep_prev 行 前の番号 — 前の走りの出力を、今回の置き場へ写す
+  local f
+  for f in out err code items wrote; do [[ -f $AGAIN_FROM/$2.$f ]] && cp -- "$AGAIN_FROM/$2.$f" "$W/$1.$f"; done
+  return 0
+}
+# again_line 行 場所 命令 標準入力 — 前の走りの結果で決まるなら AST・AREASON に入れる。決まらなければ空のまま（ふつうに走らせる）
+again_line() {
+  local i=$1 j ps a b
+  AST='' AREASON=''
+  [[ -n ${SVK[i]} ]] && return 0     # 起こしたままにする行は、毎回起こす
+  [[ -n $PURE_ORIG ]] && return 0  # A script can inspect its own path and bytes; execute it afresh.
+  same_work "$i" || return 0
+  j=${PREV[${NAME[i]}]}; ps=$(<"$AGAIN_FROM/$j.state")
+  if [[ ${KIND[i]} == write ]]; then
+    # 書く先が、今も渡す物と同じ中身のふつうのファイルなら、書き直さない（前が ok でも unknown でも）。
+    # 中身が同じでも、読み戻し（@verify）があれば今回もう一度確かめる。通らなければ「できた」と言わない
+    a=$(sha256sum <"$4" 2>/dev/null)
+    b=$( { [[ -z $2 ]] || cd -- "$2"; } 2>/dev/null && [[ -f $3 ]] && sha256sum <"$3" 2>/dev/null)
+    [[ -n ${a%% *} && ${a%% *} == "${b%% *}" ]] || return 0
+    keep_prev "$i" "$j"; put "$i" reused true
+    if [[ -n ${VKIND[i]} ]] && ! run_verify "$i" "$2"; then
+      msg rt_write_verify_failed; AST=unknown AREASON=$MSG
+    else
+      put "$i" verified true; AST=ok
+    fi
+    return 0
+  fi
+  case $ps in
+    ok)
+      keep_prev "$i" "$j"
+      if [[ -n ${VKIND[i]} ]] && ! run_verify "$i" "$2"; then
+        # 前は読み戻せたが、今回は読み戻せない。二度やってよい行なら、ふつうに送り直す
+        ((IDEM[i])) && return 0
+        msg rt_reuse_verify_failed; AST=unknown AREASON=$MSG
+      else
+        AST=ok
+      fi
+      put "$i" reused true ;;
+    unknown)
+      keep_prev "$i" "$j"
+      if [[ -n ${VKIND[i]} ]] && run_verify "$i" "$2"; then
+        msg rt_reuse_verified; AST=ok AREASON=$MSG
+      elif ((IDEM[i])); then
+        return 0
+      else
+        msg rt_reuse_unknown; AST=unknown AREASON=$MSG
+      fi
+      put "$i" reused true ;;
+  esac
+  return 0
+}
+
+exec_line() {
+  local i=$1 P=$W/$1 st='' reason='' tries=0 t0=$EPOCHREALTIME r d cmd rc dir=''
+  r=${RECV[i]}
+  local g='?.' inp=/dev/null
+  ((PIPE[i])) && g='?|'; ((EACH[i])) && g='?|*'
+  ((PIPE[i])) && inp=$W/$r.out
+  # 同じ仕事かを後で比べるための写し（--again）。記術の字と、起こした場所と、渡した引数
+  { printf '%s\0' "${NAME[i]}" "${KIND[i]}" "${ARG[i]}" "${BODY[i]}" "${BLINES[i]}" "${IN[i]}" "$SVAR_IN" "$PWD" \
+      "${EXPR[i]}" "${REJ[i]}" "${STRICT[i]}" "${TMO[i]}" "${VKIND[i]}" "${VARG[i]}" "${PIPE[i]}" "${EACH[i]}" "${COND[i]}" "${IDEM[i]}" \
+      "${AGAIN[i]}" "${ARAW[i]}" "${VRAW[i]}" "${BRAW[i]}" "${HASBODY[i]}" "${PURE[i]}" "${SVK[i]}" "${SVA[i]}" "${SVR[i]}" \
+      "${#SARGS[@]}" "${SARGS[@]}"
+    for d in ${DEPS[i]}; do printf '%s\0' "${NAME[d]}"; done; } >"$P.tpl"
+  put "$i" name "${NAME[i]}"
+  if ((COND[i])) && [[ $(<"$W/$r.state") != ok ]]; then
+    msg rt_guard_skip "${NAME[r]}" "$g"; st=skipped reason=$MSG
+  fi
+  if [[ -z $st ]]; then
+    for d in ${DEPS[i]}; do
+      if [[ $(<"$W/$d.state") == skipped ]]; then msg rt_dep_skip "${NAME[d]}"; st=skipped reason=$MSG; break; fi
+    done
+  fi
+  if [[ -n $st ]]; then
+    : >"$P.out"; : >"$P.err"; put "$i" code ''
+  else
+    if ((RAW || ARAW[i])); then cmd=${ARG[i]}; else interp cmd "${ARG[i]}" "$i" "$r" "${KIND[i]}"; fi
+    if ((ISBASH[i])); then
+      # bash のエラーの行番号と $LINENO が、元の記術の行番号と合うように、前を空の行で埋める
+      local pad; printf -v pad '%*s' "$((SRCL[i] - 1))" ''; cmd=${pad// /$'\n'}$cmd
+    fi
+    if [[ -n ${IN[i]} ]]; then
+      interp dir "${IN[i]}" "$i" "$r" sh
+      [[ -z $SVAR_IN || $dir == /* || $dir =~ ^[A-Za-z]:[\\/] ]] || dir=$SVAR_IN/$dir
+    else
+      dir=$SVAR_IN
+    fi
+    [[ -n $dir ]] && put "$i" cwd "$dir"
+    if [[ ${KIND[i]} == write ]] && ((!PIPE[i])); then
+      local b; if ((BRAW[i])); then b=${BODY[i]}; else interp b "${BODY[i]}" "$i" "$r" sh; fi
+      if ((BLINES[i])); then printf '%s\n' "$b" >"$P.body"; else : >"$P.body"; fi
+      inp=$P.body
+    fi
+    AST='' AREASON=''
+    [[ -n $AGAIN_FROM ]] && again_line "$i" "$dir" "$cmd" "$inp"
+    if [[ -n $AST ]]; then
+      st=$AST reason=$AREASON
+    elif [[ -n ${SVK[i]} ]]; then
+      serve_line "$i" "$cmd" "$dir"; st=$EST reason=$EREASON tries=1
+    elif ((EACH[i])); then
+      run_each "$i" "$cmd" "$dir"; st=$EST reason=$EREASON tries=$(<"$P.tries")
+      if [[ $st == ok && -n ${VKIND[i]} ]] && ! run_verify "$i" "$dir"; then
+        msg rt_unverified; st=unknown reason=$MSG
+      fi
+    else
+      while :; do
+        ((tries++))
+        run_call "${KIND[i]}" "$cmd" "$P" "${NAME[i]}" "${TMO[i]}" "$inp" "${STRICT[i]}" "$dir"
+        judge "$i" "$P"; st=$JST reason=$JREASON
+        [[ $st == ok && ${KIND[i]} == write ]] && put "$i" verified true
+        if [[ $st == ok && -n ${VKIND[i]} ]] && ! run_verify "$i" "$dir"; then
+          msg rt_unverified; st=unknown reason=$MSG
+        fi
+        [[ $st == ok || $tries -gt ${AGAIN[i]} ]] && break
+      done
+    fi
+  fi
+  put "$i" state "$st"; put "$i" reason "$reason"; put "$i" tries "$tries"
+  put "$i" t0 "$t0"; put "$i" t1 "$EPOCHREALTIME"
+}
+effect_of() {
+  case ${KIND[$1]} in
+    say|read) msg rt_effect_read ;;
+    write) msg rt_effect_write ;;
+    *) if ((PURE[$1])); then msg rt_effect_pure; else msg rt_effect_possible; fi ;;
+  esac
+  printf -v "$2" '%s' "$MSG"
+}
+# 符号点で数えて切る。bash の ${#v} と ${v:0:n} は、Windows（MSYS）では絵文字を 2 と数え、途中で切る（wchar_t が 16 ビット）。
+# UTF-8 の続きのバイト（0x80〜0xBF）を除いて数え、符号点の境目でだけ切る
+cp_count() { local _t=${2//[$'\x80'-$'\xbf']/}; printf -v "$1" '%s' "${#_t}"; }
+cp_head() { # cp_head 変数 文字 n — 頭から n 符号点
+  local _s=${2:0:$3*4} _i=0 _c=0
+  while ((_i < ${#_s})); do
+    [[ ${_s:_i:1} == [$'\x80'-$'\xbf'] ]] || { ((_c == $3)) && break; ((_c++)); }
+    ((_i++))
+  done
+  printf -v "$1" '%s' "${_s:0:_i}"
+}
+cp_tail() { # cp_tail 変数 文字 n — 尻から n 符号点
+  local _s=$2 _i _c=0
+  ((${#_s} > $3 * 4)) && _s=${_s:${#_s}-$3*4}
+  _i=${#_s}
+  while ((_i > 0 && _c < $3)); do
+    ((_i--))
+    [[ ${_s:_i:1} == [$'\x80'-$'\xbf'] ]] || ((_c++))
+  done
+  printf -v "$1" '%s' "${_s:_i}"
+}
+clip_field() { # clip_field 変数 行 欄 — 声に載せる形にする。長ければ頭と尻を残して真ん中を抜く（失敗は尻に出るので、尻を落とさない）
+  local v='' f=$W/$2.$3 n meta=''
+  [[ -f $f ]] && v=$(<"$f")
+  while [[ $v == *$'\r' || $v == *$'\n' ]]; do v=${v%?}; done
+  # UTF-8 として読めないバイトがあれば、声からは外して印を付ける（声の JSON を壊さない）。全文は full の道に、バイトのまま残る
+  if ((HAVE_ICONV)) && [[ $v == *[$'\x80'-$'\xff']* ]] && ! iconv -f UTF-8 -t UTF-8 <"$f" >/dev/null 2>&1; then
+    v=$(iconv -c -f UTF-8 -t UTF-8 <"$f" 2>/dev/null)
+    while [[ $v == *$'\r' || $v == *$'\n' ]]; do v=${v%?}; done
+    meta+='"invalid_utf8":true,'
+  fi
+  cp_count n "$v"
+  if ((n > SVAR_MAX)); then
+    local h=$((SVAR_MAX / 2)) cut a b
+    cut=$((n - 2 * h)); cp_head a "$v" "$h"; cp_tail b "$v" "$h"
+    meta="\"chars\":$n,\"cut\":$cut,$meta"
+    msg rt_clipped "$cut"
+    v="$a"$'\n'"$MSG"$'\n'"$b"
+  fi
+  if [[ -n $meta ]]; then
+    # Windows では、ネイティブの道具からも開ける C:/… の形で返す
+    local shown=$f sj; ((ONWIN)) && shown=$(wpath "$f"); jset sj "$shown"
+    TRUNC+="\"$3\":{${meta}\"full\":$sj},"
+  fi
+  printf -v "$1" '%s' "$v"
+}
+allow_of() { # allow_of 行 変数 — 許しの印（@idem・@pure）の理由を ,"allow":{…} の形で（無ければ空）
+  local _a='' _w
+  if [[ -n ${IDEMWHY[$1]:-} ]]; then jset _w "${IDEMWHY[$1]}"; _a+="\"idem\":$_w,"; fi
+  if [[ -n ${PUREWHY[$1]:-} ]]; then jset _w "${PUREWHY[$1]}"; _a+="\"pure\":$_w,"; fi
+  if [[ -n $_a ]]; then printf -v "$2" ',"allow":{%s}' "${_a%,}"; else printf -v "$2" '%s' ''; fi
+}
+emit() {
+  local i=$1 o e st rs n a ef ex TRUNC='' extra=''
+  clip_field o "$i" out; clip_field e "$i" err
+  jset o "$o"; jset e "$e"; jset n "${NAME[i]}"; jset a "$ACTOR"
+  st=$(<"$W/$i.state"); rs=$(<"$W/$i.reason"); effect_of "$i" ef; jset ef "$ef"
+  local code=''; [[ -f $W/$i.code ]] && code=$(<"$W/$i.code"); [[ -z $code ]] && code=null
+  [[ -n $rs ]] && { jset rs "$rs"; extra+=",\"note\":$rs"; }
+  [[ -f $W/$i.verified ]] && extra+=",\"verified\":$(<"$W/$i.verified")"
+  [[ -n $TRUNC ]] && extra+=",\"truncated\":{${TRUNC%,}}"
+  [[ -f $W/$i.wrote ]] && extra+=",\"wrote\":$(<"$W/$i.wrote")"
+  [[ -f $W/$i.items ]] && extra+=",\"items\":$(<"$W/$i.items")"
+  [[ -f $W/$i.reused ]] && extra+=",\"reused\":true"
+  [[ -f $W/$i.pid ]] && extra+=",\"serving\":true"
+  if [[ -f $W/$i.cwd ]]; then local cw; jset cw "$(<"$W/$i.cwd")"; extra+=",\"cwd\":$cw"; fi
+  [[ -n $ONE_NORM ]] && extra+=",\"normalized\":\"$ONE_NORM\""
+  local al; allow_of "$i" al; extra+=$al
+  printf '{"line":%s,"name":%s,"state":"%s","code":%s,"out":%s,"err":%s,"attempts":%s,"actor":%s,"effect":%s,"wave":%s,"started":%s,"ended":%s%s}\n' \
+    "${SRCL[i]}" "$n" "$st" "$code" "$o" "$e" "$(<"$W/$i.tries")" "$a" "$ef" "${WAVE[i]}" \
+    "$(<"$W/$i.t0")" "$(<"$W/$i.t1")" "$extra"
+}
+
+do_plan() {
+  local i d ws n ef out a s
+  jset a "$ACTOR"; jset s "$SHEBANG"
+  printf '{"plan":{"actor":%s,"shebang":%s,"lines":[' "$a" "$s"
+  for ((i = 0; i < N; i++)); do
+    ws=''
+    for d in ${DEPS[i]}; do jset n "${NAME[d]}"; ws+="$n,"; done
+    jset n "${NAME[i]}"; effect_of "$i" ef; jset ef "$ef"
+    local sj=''; if ((PIPE[i])); then jset sj "${NAME[RECV[i]]}"; sj=",\"stdin\":$sj"; fi
+    if ((EACH[i])); then local ej; jset ej "${NAME[RECV[i]]}"; sj+=",\"each\":$ej"; fi
+    if [[ -n ${IN[i]} ]]; then local ij; jset ij "${IN[i]}"; sj+=",\"in\":$ij"; fi
+    ((ISBASH[i])) && sj+=",\"bash\":true"
+    [[ -n ${SVK[i]} ]] && sj+=",\"serve\":true"
+    local al; allow_of "$i" al; sj+=$al
+    ((i)) && printf ','
+    printf '{"line":%s,"name":%s,"call":"%s","wave":%s,"waits":[%s],"effect":%s%s}' "${SRCL[i]}" "$n" "${KIND[i]}" "${WAVE[i]}" "${ws%,}" "$ef" "$sj"
+  done
+  printf ']}}\n'
+}
+
+do_run() {
+  W=$(mktemp -d "${TMPDIR:-/tmp}/svar.XXXXXX") || fail2_msg 0 rt_run_temp
+  [[ -n $AGAIN_FROM ]] && load_prev
+  # svar が途中で終わる時も、起こした物を残さない
+  trap stop_left EXIT
+  trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+  local maxw=0 w i running
+  for ((i = 0; i < N; i++)); do ((WAVE[i] > maxw)) && maxw=${WAVE[i]}; done
+  for ((w = 0; w <= maxw; w++)); do
+    running=0
+    for ((i = 0; i < N; i++)); do
+      ((WAVE[i] == w)) || continue
+      exec_line "$i" &
+      ((++running >= SVAR_PAR)) && { wait -n; ((running--)); }
+    done
+    wait
+    check_msg_error
+    for ((i = 0; i < N; i++)); do ((WAVE[i] == w)) && emit "$i"; done
+  done
+  stop_services
+  check_msg_error
+  # 返事: 言ってよい事を状態ごとに分ける。前の走りの結果を使った行は、今回の観測と混ぜない
+  local done_=() kept=() sent=() failed=() skipped=() served=() lines=() st txt k a s lj=''
+  for ((i = 0; i < N; i++)); do
+    st=$(<"$W/$i.state")
+    case $st in
+      ok) if [[ -f $W/$i.reused ]]; then kept+=("${NAME[i]}"); else done_+=("${NAME[i]}"); fi ;;
+      unknown) sent+=("${NAME[i]}") ;; err) failed+=("${NAME[i]}") ;; *) skipped+=("${NAME[i]}") ;;
+    esac
+    [[ -f $W/$i.stopped ]] && served+=("${NAME[i]}")
+    jset k "${NAME[i]}"; lj+="$k:\"$st\","
+  done
+  # IFS は一バイト目しか使わないので、多バイトの「、」は手でつなぐ
+  join() {
+    local _jo=$2 _je
+    for _je in "${@:3}"; do msg rt_list_pair "$_jo" "$_je"; _jo=$MSG; done
+    printf -v "$1" '%s' "$_jo"
+  }
+  ((${#done_[@]})) && { join txt "${done_[@]}"; msg rt_reply_done "$txt"; lines+=("$MSG"); }
+  ((${#kept[@]})) && { join txt "${kept[@]}"; msg rt_reply_kept "$txt"; lines+=("$MSG"); }
+  ((${#sent[@]})) && { join txt "${sent[@]}"; msg rt_reply_sent "$txt"; lines+=("$MSG"); }
+  ((${#failed[@]})) && { join txt "${failed[@]}"; msg rt_reply_failed "$txt"; lines+=("$MSG"); }
+  ((${#skipped[@]})) && { join txt "${skipped[@]}"; msg rt_reply_skipped "$txt"; lines+=("$MSG"); }
+  ((${#served[@]})) && { join txt "${served[@]}"; msg rt_reply_served "$txt"; lines+=("$MSG"); }
+  local IFS=$'\n'; txt="${lines[*]}"; unset IFS
+  [[ -z $txt ]] && { msg rt_empty_run; txt=$MSG; }
+  local state=ok rc=0
+  if ((${#failed[@]})); then state=err rc=1; elif ((${#sent[@]})); then state=unknown rc=3; fi
+  jset txt "$txt"; jset a "$ACTOR"; jset s "$SHEBANG"; local wj; jset wj "$W"
+  local obs; printf -v obs '%(%Y-%m-%dT%H:%M:%S%z)T' -1
+  local cj aj=''; jset cj "${SVAR_IN:-$PWD}"
+  ((${#SARGS[@]})) && aj+=",\"args\":${#SARGS[@]}"
+  if [[ -n $AGAIN_FROM ]]; then local gj; jset gj "$AGAIN_FROM"; aj+=",\"again\":$gj"; fi
+  printf '{"reply":{"text":%s},"summary":{"state":"%s","actor":%s,"shebang":%s,"impl":"bash %s","work":%s,"cwd":%s%s,"lines":{%s},"observed":"%s"}}\n' \
+    "$txt" "$state" "$a" "$s" "$BASH_VERSION" "$wj" "$cj" "$aj" "${lj%,}" "$obs"
+  exit "$rc"
+}
+
+# ---------- 一行の口（AI のハーネスが bash -c の代わりに呼ぶ） ----------
+# 受け取りが壊れていたら走らせない（終了 4）。半分だけ走って終了 0、を起こさない。
+refuse() { # Refuse malformed input before executing any command.
+  local m a r reason name
+  msg "$@"; reason=$MSG; jset m "$reason"; jset a "${ACTOR:-}"
+  msg rt_command; jset name "$MSG"
+  if [[ -n $RECV_JSON ]]; then r=$RECV_JSON; else printf -v r '{"bytes":%s,"args_after":%s}' "$RECV_BYTES" "$RECV_EXTRA"; fi
+  printf '{"line":0,"name":%s,"state":"err","code":null,"note":%s,"actor":%s,"received":%s}\n' "$name" "$m" "$a" "$r"
+  msg rt_refused "$reason"; jset m "$MSG"
+  local obs; printf -v obs '%(%Y-%m-%dT%H:%M:%S%z)T' -1
+  printf '{"reply":{"text":%s},"summary":{"state":"err","actor":%s,"impl":"bash %s","lines":{%s:"err"},"observed":"%s"}}\n' "$m" "$a" "$BASH_VERSION" "$name" "$obs"
+  exit 4
+}
+RECV_BYTES=0 RECV_EXTRA=0 RAW=0 RECV_JSON='' ARGV_OK=0
+one_line() {
+  local cmd='' have=0 len='' sha='' kind=sh from_stdin=0
+  while (($#)); do
+    case $1 in
+      --as) ACTOR=${2-}; shift 2 ;;
+      --len) len=${2-}; shift 2 ;;
+      --sha256) sha=${2,,}; shift 2 ;;
+      --expect) EXPR[0]=${2-}; shift 2 ;;
+      --reject) REJ[0]=${2-}; shift 2 ;;
+      --timeout) TMO[0]=${2-}; shift 2 ;;
+      --wsl) kind=wsl; shift ;;
+      --in) SVAR_IN=${2-}; shift 2 ;;
+      -s) from_stdin=1; shift ;;
+      -c) cmd=${2-}; have=1; shift 2; break ;;
+      --argv-sha256) RECV_JSON="{\"args\":$#}"; refuse rt_argv_misplaced ;;
+      *) fail2_msg 0 rt_unknown_arg "$1" ;;
+    esac
+  done
+  RECV_EXTRA=$#
+  local nul=0
+  if ((from_stdin)); then
+    # bash の文字列は NUL を持てない（$(cat) は黙って落とす）。先に数えて、あれば走らせない
+    local tf tot keep; tf=$(mktemp) || fail2_msg 0 rt_temp_failed; cat >"$tf"
+    tot=$(wc -c <"$tf"); keep=$(tr -d '\000' <"$tf" | wc -c); nul=$((tot - keep))
+    cmd=$(cat "$tf"; printf x); cmd=${cmd%x}; rm -f "$tf"; have=1
+  fi
+  ((have)) || fail2_msg 0 rt_command_missing
+  [[ -n $ACTOR ]] || fail2_msg 0 rt_actor_missing
+  RECV_BYTES=${#cmd}
+  [[ -z ${EXPR[0]:-} ]] || check_re "${EXPR[0]}"
+  [[ -z ${REJ[0]:-} ]] || check_re "${REJ[0]}"
+  [[ -z ${TMO[0]:-} || ${TMO[0]} =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail2_msg 0 rt_timeout_value
+  ((nul)) && refuse rt_stdin_nul "$nul"
+  # 1) -c の後ろに何か届いた: 改行か展開で、命令が割れた
+  ((RECV_EXTRA)) && refuse rt_extra_args "$RECV_EXTRA"
+  # 2) 送った長さ・指紋と照らす
+  if [[ -n $len ]]; then
+    [[ $len =~ ^[0-9]+$ ]] || fail2_msg 0 rt_len_value
+    ((len == RECV_BYTES)) || refuse rt_len_mismatch "$len" "$RECV_BYTES"
+  fi
+  if [[ -n $sha ]]; then
+    local got; got=$(printf '%s' "$cmd" | sha256sum); got=${got%% *}
+    [[ $got == "$sha" ]] || refuse rt_body_hash
+  fi
+  # 3) 照らす手が無い -c は、Windows では 8,185 バイト以上を走らせない。
+  #    上限は符号点で 8,185〜8,191 字（8192 − MB_CUR_MAX）。一字は 1 バイト以上なので、切れた命令は必ず
+  #    8,185 バイト以上になる（日本語・絵文字で字数がずれても漏れない）。切れていない長い命令も止めるが、
+  #    それは --len か -s か --argv-sha256 で通す
+  if [[ -z $len && -z $sha && $ONWIN == 1 ]] && ((!from_stdin && !ARGV_OK)); then
+    ((RECV_BYTES >= 8185)) && refuse rt_long_command "$RECV_BYTES"
+  fi
+  # 行末の CRLF だけを LF にする（テキストモードの親が付けた CR。Linux の bash へ渡ると cd が失敗する。台帳 #12）。単独の CR は残す
+  if [[ $cmd == *$'\r\n'* ]]; then cmd=${cmd//$'\r\n'/$'\n'}; ONE_NORM=crlf; fi
+  check_in
+  empty_cmd "$kind" "$cmd" && fail2_msg 0 rt_empty_command
+  msg rt_command
+  N=1 RAW=1 NAME[0]=$MSG KIND[0]=$kind ARG[0]=$cmd RECV[0]=-1 COND[0]=0 AGAIN[0]=0 IDEM[0]=0 PURE[0]=0
+  ARAW[0]=0 VRAW[0]=0 PIPE[0]=0 STRICT[0]=0 IDEMWHY[0]='' PUREWHY[0]=''
+  IN[0]='' BODY[0]='' BRAW[0]=0 BLINES[0]=0 HASBODY[0]=0 EACH[0]=0 ISBASH[0]=0 BARR[0]=-1 SVK[0]='' SVA[0]='' SVR[0]=0
+  EXPR[0]=${EXPR[0]:-} REJ[0]=${REJ[0]:-} TMO[0]=${TMO[0]:-} VKIND[0]='' VARG[0]='' DEPS[0]='' WAVE[0]=0 SRCL[0]=0
+  IDX[${NAME[0]}]=0
+  do_run
+}
+
+check_in() { # 作業の場所（--in / SVAR_IN）は、走らせる前に確かめて絶対の道にする
+  [[ -z $SVAR_IN ]] && return 0
+  [[ -d $SVAR_IN ]] || fail2_msg 0 rt_cwd_missing "$SVAR_IN"
+  SVAR_IN=$(cd -- "$SVAR_IN" && pwd) || fail2_msg 0 rt_cwd_enter "$SVAR_IN"
+}
+main() {
+  local want_plan=0 a
+  # 届いた引数の並びを、送った人の指紋と照らす（境目で変わる物は、切れ・展開・割れ・引用符・@ の差し込みのどれでも並びが変わる）
+  if [[ ${1:-} == --argv-sha256 ]]; then
+    local want=${2-} got; want=${want,,}
+    [[ $want =~ ^[0-9a-f]{64}$ ]] || fail2_msg 0 rt_argv_digest
+    shift 2
+    argv_sha256 got "$@"
+    RECV_JSON="{\"args\":$#,\"argv_sha256\":\"$got\"}"
+    [[ $got == "$want" ]] || refuse rt_argv_changed
+    ARGV_OK=1 RECV_JSON=''
+  fi
+  case ${1:-} in
+    --version) echo "svar $SVAR_VERSION (bash $BASH_VERSION)"; exit 0 ;;
+    -h|--help) show_help; exit 0 ;;
+    '') if [[ -t 0 ]]; then show_help; exit 2; fi ;;   # 引数なし・標準入力が端末でなければ、bash と同じく標準入力を読む
+  esac
+  ((BASH_VERSINFO[0] >= 5)) || fail2_msg 0 rt_bash_version "$BASH_VERSION"
+  # 引数は左から読む。-c か -s（と、その印）が出たら一行の口。印でない最初の引数が記術で、その後ろは記術の引数（bash と同じ）。
+  # 引数を配列へ写さない（Git Bash の local a=("$@") は、要素の中の CR を黙って落とす。台帳 #15）
+  local n=1 script='' have=0
+  while ((n <= $#)); do
+    a=${!n}
+    case $a in
+      -c|-s|--len|--sha256|--expect|--reject|--timeout|--wsl)
+        if ((!ARGV_OK)) && native_parent; then
+          RECV_JSON="{\"args\":$#,\"parent\":\"native\"}"
+          refuse rt_native_args
+        fi
+        one_line "$@" ;;
+      --argv-sha256) RECV_JSON="{\"args\":$#}"; refuse rt_argv_misplaced ;;
+      --plan) want_plan=1; ((n++)) ;;
+      --as|--again|--in)
+        ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
+        ((n++))
+        case $a in --as) ACTOR=${!n} ;; --again) AGAIN_FROM=${!n} ;; --in) SVAR_IN=${!n} ;; esac
+        ((n++)) ;;
+      -) script=-; have=1; ((n++)); break ;;
+      -?*) fail2_msg 0 rt_unknown_option "$a" ;;
+      *) script=$a; have=1; ((n++)); break ;;
+    esac
+  done
+  ((have)) || script=-
+  shift $((n - 1))
+  SARGS=("$@")
+  check_in
+  load "$script"
+  if ((want_plan)); then do_plan; exit 0; fi
+  do_run
+}
+if [[ -v SVAR_LANG && $SVAR_LANG != en && $SVAR_LANG != ja ]]; then
+  msg bad_language "$SVAR_LANG"; fail2 0 "$MSG"
+fi
+main "$@"

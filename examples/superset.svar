@@ -1,0 +1,31 @@
+#!svar
+As Raphael, plz.
+
+# 1. Plain bash stays bash. These lines run as one chunk (one bash process), in order.
+set -eu
+mkdir -p site
+printf 'alpha\nbeta\ngamma\n' > site/names.txt
+
+# 2. svar statements are named and observed. Lines that read nothing from each other start together.
+names = read("site/names.txt")
+host = sh("uname -s")
+
+# 3. write: temp file, rename, then read the bytes back (sha256) before the line may say ok.
+page = write("site/index.txt") <<END
+built on {host.out}
+END
+
+# 4. |* runs the block once per line of the receiver's output, in parallel, in input order.
+sizes = names |* sh <<'END'
+printf '%s has %s letters\n' "$SVAR_ITEM" "${#SVAR_ITEM}"
+END
+
+# 5. @serve keeps a process alive for the later lines and always stops it at the end.
+@serve(sh("test -s site/beat")) ticker = sh <<'END'
+while :; do date +%s > site/beat; sleep 1; done
+END
+heard = ticker.read("site/beat")
+
+# 6. Bash again. A chunk waits for everything above it; everything below waits for it.
+wc -l < site/names.txt
+cat site/index.txt
