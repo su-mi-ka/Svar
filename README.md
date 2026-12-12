@@ -276,6 +276,7 @@ truncated. `sh`, `wsl`, `py`, `node` and `write` can receive a pipe.
 lines that wait for it start while it is still running.
 
 - If the process ends before the check passes, the line is `err`.
+- After readiness, `@expect` checks the service's stdout so far and `@reject` checks its stdout and stderr. A mismatch stops the service with `err`. If these pass, `@verify` runs once within the remaining startup deadline. A failed read-back stops the service with `unknown`. Conditional dependents start only after these checks pass.
 - If the check does not pass within `@timeout` seconds (`SVAR_SERVE_WAIT`, 30, when there is none), Svar stops the process and the line is `err`.
 - When all lines are done, and also when Svar itself exits early, every served process group gets TERM, and KILL two seconds later if it is still there. A separate guard also attempts cleanup after the parent is killed. This is asynchronous and scoped to the process group; detached daemons, processes escaping that group and remote operating systems are not covered.
 - Readiness checks, including read, get the remaining deadline and a one-second TERM-to-KILL grace. The process and deadline are checked again before accepting readiness. A service that exits on its own before cleanup is err with stopped:false and exited; already executed downstream effects are not rolled back.

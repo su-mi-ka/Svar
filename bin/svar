@@ -847,13 +847,17 @@ run_call() {
   printf '%s' "$rc" >"$P.code"
 }
 put() { printf '%s' "$3" >"$W/$1.$2"; }
+judge_output() {
+  local i=$1 P=$2
+  JST=ok JREASON=''
+  if [[ -n ${EXPR[i]} ]] && ! grep -Eq -- "${EXPR[i]}" "$P.out"; then msg rt_expect_failed; JST=err JREASON=$MSG; fi
+  if [[ $JST == ok && -n ${REJ[i]} ]] && grep -Eq -- "${REJ[i]}" "$P.out" "$P.err"; then msg rt_reject_matched; JST=err JREASON=$MSG; fi
+}
 # judge 行 置き場の頭 — 終了コードと出力から状態を決める（JST・JREASON）。状態は観測が決める
 judge() {
   local i=$1 P=$2 rc; rc=$(<"$P.code"); JREASON=''
   if [[ $rc == 0 ]]; then
-    JST=ok
-    if [[ -n ${EXPR[i]} ]] && ! grep -Eq -- "${EXPR[i]}" "$P.out"; then msg rt_expect_failed; JST=err JREASON=$MSG; fi
-    if [[ $JST == ok && -n ${REJ[i]} ]] && grep -Eq -- "${REJ[i]}" "$P.out" "$P.err"; then msg rt_reject_matched; JST=err JREASON=$MSG; fi
+    judge_output "$i" "$P"
   elif [[ ( $rc == 124 || $rc == 137 ) && -n ${TMO[i]} ]]; then
     msg rt_timeout; JST=unknown JREASON=$MSG
   else
@@ -864,7 +868,7 @@ judge() {
 run_verify() {
   local i=$1 P=$W/$1 vcmd
   if ((VRAW[i])); then vcmd=${VARG[i]}; else interp vcmd "${VARG[i]}" "$i" "$i" "${VKIND[i]}"; fi
-  run_call "${VKIND[i]}" "$vcmd" "$P.v" "${NAME[i]}:verify" "${TMO[i]}" /dev/null 0 "$2"
+  run_call "${VKIND[i]}" "$vcmd" "$P.v" "${NAME[i]}:verify" "${3-${TMO[i]}}" /dev/null 0 "$2"
   if [[ $(<"$P.v.code") == 0 ]]; then put "$i" verified true; return 0; fi
   put "$i" verified false; return 1
 }
@@ -949,6 +953,20 @@ serve_line() {
     printf -v ptmo '%d.%06d' "$((left / 1000000))" "$((left % 1000000))"
     run_call "${SVK[i]}" "$scmd" "$P.s" "${NAME[i]}:serve" "$ptmo" /dev/null 0 "$dir"
     if [[ $(<"$P.s.code") == 0 ]]; then
+      judge_output "$i" "$P"
+      if [[ $JST != ok ]]; then
+        EST=$JST EREASON=$JREASON; stop_one "$i"; return
+      fi
+      if [[ -n ${VKIND[i]} ]]; then
+        now_us now; left=$((end - now))
+        if ((left <= 0)); then
+          stop_one "$i"; msg rt_serve_wait "$lim"; EST=err EREASON=$MSG; return
+        fi
+        printf -v ptmo '%d.%06d' "$((left / 1000000))" "$((left % 1000000))"
+        if ! run_verify "$i" "$dir" "$ptmo"; then
+          stop_one "$i"; msg rt_unverified; EST=unknown EREASON=$MSG; return
+        fi
+      fi
       now_us now
       if ((now >= end)); then
         stop_one "$i"; msg rt_serve_wait "$lim"; EST=err EREASON=$MSG; return
@@ -957,7 +975,7 @@ serve_line() {
       if [[ -e $P.code ]]; then
         msg rt_serve_early_exit "$(<"$P.code")"; EST=err EREASON=$MSG; stop_one "$i"; return
       fi
-      EST=ok; put "$i" code ''; return
+      EST=ok; return
     fi
     sleep 0.2
   done
