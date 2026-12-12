@@ -1,4 +1,4 @@
-# svar 0.8.0 validation
+# Svar 0.8.0 validation
 
 Measured 2026-12-12. Interpreter SHA-256: bfe1056272dfe1b7da3420f210146cb16c61f672680d28513a2123c15918da4c
 

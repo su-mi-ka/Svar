@@ -6,7 +6,7 @@ The tool is a Python host adapter; the shell interpreter itself remains Bash-onl
 | Argument | Meaning |
 |---|---|
 | `command` | Bash source for the checked single-command mode |
-| `script` | Complete svar source including an actor line |
+| `script` | Complete Svar source including an actor line |
 | `actor` | Actor for command mode |
 | `cwd` | Working directory |
 | `expect`, `reject` | Command-mode output checks |

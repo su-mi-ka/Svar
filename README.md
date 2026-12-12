@@ -1,24 +1,24 @@
-# svar
+# Svar
 
 **Seraph's Voice, Again, Reply.**
 
-svar is a shell language for AI agents. It extends Bash with named steps, dependencies and observed outcomes. Plain Bash files can run through it;
+Svar is a shell language for AI agents. It extends Bash with named steps, dependencies and observed outcomes. Plain Bash files can run through it;
 section 2 defines the compatibility limits. One Bash 5 file runs it on Linux and Windows (Git Bash) alike. No Python, no Node, no daemon.
 
-An agent types shell faster than it can check what it typed. svar moves the checks out of the agent's attention and
+An agent types shell faster than it can check what it typed. Svar moves the checks out of the agent's attention and
 into the language:
 
 - **Every step has a name and one of four states**: `ok`, `err`, `unknown`, `skipped`. Success and failure never share a shape.
 - **Sent is not done.** A step whose declared read-back fails is `unknown`, and the last line of output says so.
 - **The language writes the reply.** The final line states what may be called done, from observation. The agent repeats it; it does not compose it.
-- **svar declarations are checked before execution.** An unknown call, an unknown mark, a name that does not exist yet, an unterminated string or an empty command stops the script before its first line runs.
+- **Svar declarations are checked before execution.** An unknown call, an unknown mark, a name that does not exist yet, an unterminated string or an empty command stops the script before its first line runs.
 - **Text is never an argument.** Commands, blocks and data travel in files and pipes, so length, newlines, quotes and globbing cannot change them on the way.
 - **Independent steps run together.** Lines that do not read each other start in the same wave, `|*` fans one step out over the lines of an earlier output, and `@serve` keeps a process alive for later steps and manages its process group until the run ends.
 - **A second run can reuse prior results.** `--again` keeps what was verified, re-checks what was only sent, and runs only what has to run.
 
-The name follows bash (Bourne-Again SHell). *svar* is Swedish and Norwegian for "answer".
+The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies svar 0.8.0 (`bin/svar`).
+This document specifies Svar 0.8.0 (`bin/svar`).
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ## Contents
@@ -95,21 +95,21 @@ paths and timestamps; see the example itself and docs/VALIDATION.md for the exec
 
 ## 2. Bash compatibility
 
-svar executes Bash and reports what happened. What it adds is a small set of statement forms that bash does
+Svar executes Bash and reports what happened. What it adds is a small set of statement forms that bash does
 not have a meaning for.
 
-**A file without an actor line is bash.** If the first statement of the file is not `As NAME, plz.`, svar does not
-look for svar statements in it. The whole file goes to Bash as one chunk. An LF regular file runs from its original path, preserving $0 and BASH_SOURCE. Name the actor
+**A file without an actor line is bash.** If the first statement of the file is not `As NAME, plz.`, Svar does not
+look for Svar statements in it. The whole file goes to Bash as one chunk. An LF regular file runs from its original path, preserving $0 and BASH_SOURCE. Name the actor
 with `--as NAME` or `SVAR_AS`; without an actor nothing runs (exit 2).
 
-**In a file with an actor line, every line that is not a svar statement is bash.** Consecutive bash lines form one
+**In a file with an actor line, every line that is not a Svar statement is bash.** Consecutive bash lines form one
 chunk. A chunk:
 
 - runs as one bash process, named `bash:<number of its first line>`;
 - is padded with empty lines in front, so `$LINENO` and bash's error messages show the line numbers of the file;
 - waits for every line above it, and every line below waits for it. Around bash, the written order holds.
 
-**Exactly these lines are svar statements:**
+**Exactly these lines are Svar statements:**
 
 | Form | Example |
 |---|---|
@@ -120,17 +120,17 @@ chunk. A chunk:
 
 The spaces around `=` are required: `name=value` is bash, `name = sh("...")` is svar. A line inside an open bash
 construct (a here-document, a quote, a `\` continuation, an unclosed `(` or `{`) belongs to bash even when it looks
-like a statement; svar asks `bash -n` whether the chunk so far is complete.
+like a statement; Svar asks `bash -n` whether the chunk so far is complete.
 
 **Arguments.** Everything after the script is the script's arguments: `$1`, `$2`, `$@` in bash chunks and in
-`sh` and `wsl` calls (`py` and `node` do not receive them). svar's own options come before the script. With no
+`sh` and `wsl` calls (`py` and `node` do not receive them). Svar's own options come before the script. With no
 script argument and a standard input that is not a terminal, the script is read from standard input.
 
 **Processes.** A file without an actor line is one bash process from top to bottom. In a file with an actor line,
 each chunk and each call is its own process: state crosses from one to the next through files, `{name.out}`,
 `{name.path}` and pipes, not through shell variables.
 
-**What is checked.** `tests/compat.sh` runs each script in `tests/compat/` once with bash and once with svar and
+**What is checked.** `tests/compat.sh` runs each script in `tests/compat/` once with bash and once with Svar and
 compares standard output, standard error and exit status; it also checks which lines of a mixed file go to bash.
 
 ### Compatibility limits
@@ -139,7 +139,7 @@ The wrapper emits JSONL rather than a raw output stream, and maps child exit cod
 There is no interactive terminal: stdin is /dev/null unless supplied by a pipe or item. CRLF-normalized files,
 stdin scripts and mixed-script chunks run from temporary files, so their $0 and BASH_SOURCE differ.
 State such as cd, functions and variables does not cross named-step boundaries.
-Only svar declarations are validated before execution; errors within Bash chunks are Bash execution results.
+Only Svar declarations are validated before execution; errors within Bash chunks are Bash execution results.
 Do not edit a script during a run.
 
 Independent writes to the same file are not inferred as dependencies. Add an explicit receiver to serialize them.
@@ -179,7 +179,7 @@ call = NAME("string")  |  NAME <<END ... END  |  NAME <<'END' ... END
 | `say`, `声` | Returns the string | read-only |
 | `write`, `書く` | Writes the block, or what is piped in, to the path (4.7) | reaches outside (writes a file) |
 
-If Python or Node is not installed, only the lines that call it fail (exit code 127). svar itself needs neither.
+If Python or Node is not installed, only the lines that call it fail (exit code 127). Svar itself needs neither.
 
 ### 3.3 Strings and blocks
 
@@ -218,11 +218,11 @@ replaced when the line runs.
 | `.again(n)` | With `@idem`: run again until `ok`, at most n more times |
 
 Regular expressions are those of `grep -E`. One that grep cannot read stops the script before it runs.
-A permission without a reason is refused: `@idem` and `@pure` switch a check off, and svar wants to know why.
+A permission without a reason is refused: `@idem` and `@pure` switch a check off, and Svar wants to know why.
 
 ### 3.6 Refused before anything runs (exit 2)
 
-svar prints one line, `{"state":"err","line":N,"note":"..."}`, and exits 2 without running any line when it finds:
+Svar prints one line, `{"state":"err","line":N,"note":"..."}`, and exits 2 without running any line when it finds:
 no actor; an actor that differs from `--as`; an unknown call or mark; a regular expression that cannot be read; a
 name that does not exist yet; a name given twice; `_` used as a name; `{_....}` without a receiver; `.again` without
 `@idem`; `@idem` or `@pure` without a reason; a string or block that is not closed; an unknown escape; unreadable
@@ -237,7 +237,7 @@ a file that cannot be read.
 - A line waits for its receiver, for every line it reads with `{name...}`, and for the lines read inside its `@verify` and `@serve`. Around a bash chunk, see section 2.
 - A line with nothing to wait for is in wave 0. Otherwise its wave is one more than the highest wave it waits for.
 - The lines of a wave start together, at most `SVAR_PAR` (16) at a time. The next wave starts when the wave has finished.
-- After each wave, svar prints the voice (5.1) of its lines in file order.
+- After each wave, Svar prints the voice (5.1) of its lines in file order.
 
 ### 4.2 States
 
@@ -276,15 +276,15 @@ truncated. `sh`, `wsl`, `py`, `node` and `write` can receive a pipe.
 lines that wait for it start while it is still running.
 
 - If the process ends before the check passes, the line is `err`.
-- If the check does not pass within `@timeout` seconds (`SVAR_SERVE_WAIT`, 30, when there is none), svar stops the process and the line is `err`.
-- When all lines are done, and also when svar itself exits early, every served process group gets TERM, and KILL two seconds later if it is still there. A separate guard also attempts cleanup after the parent is killed. This is asynchronous and scoped to the process group; detached daemons, processes escaping that group and remote operating systems are not covered.
+- If the check does not pass within `@timeout` seconds (`SVAR_SERVE_WAIT`, 30, when there is none), Svar stops the process and the line is `err`.
+- When all lines are done, and also when Svar itself exits early, every served process group gets TERM, and KILL two seconds later if it is still there. A separate guard also attempts cleanup after the parent is killed. This is asynchronous and scoped to the process group; detached daemons, processes escaping that group and remote operating systems are not covered.
 - Readiness checks, including read, get the remaining deadline and a one-second TERM-to-KILL grace. The process and deadline are checked again before accepting readiness. A service that exits on its own before cleanup is err with stopped:false and exited; already executed downstream effects are not rolled back.
 - Each stopped service adds a voice line `{"line":N,"name":"...","stopped":true,"out":"...","err":"..."}`, and the reply names it.
 - `@serve` cannot be combined with pipes or `.again`.
 
 ### 4.7 Where, and writing files
 
-`--in DIR` (or `SVAR_IN`) is the directory every line runs in; the default is the directory svar was called from.
+`--in DIR` (or `SVAR_IN`) is the directory every line runs in; the default is the directory Svar was called from.
 `@in("dir")` changes it for one line. `summary.cwd` and the `cwd` of each voice say where things ran.
 
 `write("path")` takes a block, or a pipe (`a | write("path")`):
@@ -333,7 +333,7 @@ form does the same and adds `"normalized":"crlf"` to the voice when it did.
 - The command is written to a file in the work directory and started as `bash file`. It is never passed as an argument.
 - Standard input is `/dev/null` unless the line receives a pipe or an item.
 - Children get `MSYS_NO_PATHCONV=1`, so on Windows an argument that starts with `/` reaches a Windows program unchanged.
-- svar sets `LC_ALL=C` for its own reading only, and hands the caller's locale back to every child.
+- Svar sets `LC_ALL=C` for its own reading only, and hands the caller's locale back to every child.
 - In standard error, the path of the temporary command file is replaced by `svar:<name>`.
 
 ## 5. Output
@@ -361,7 +361,7 @@ Standard output carries one JSON object per line.
 | `items` | Counts of a `\|*` line |
 | `serving`, `stopped` | A served line while it runs, and when it was stopped |
 | `reused` | Under `--again`: the result comes from the earlier run |
-| `truncated`, `invalid_utf8`, `normalized` | What svar did to the displayed text (4.9, 4.10) |
+| `truncated`, `invalid_utf8`, `normalized` | What Svar did to the displayed text (4.9, 4.10) |
 
 ### 5.2 The reply
 
@@ -371,7 +371,7 @@ Completed; confirmed in a previous run; sent with effect unconfirmed; failed; sk
 Only groups present in this run are included.
 
 The agent says "done" only within this reply. `summary` holds `state` (`err` if any line is `err`, else `unknown` if
-any is `unknown`, else `ok`), `actor`, `shebang`, `impl` (the bash that ran svar), `work`, `cwd`, `args`, `lines`
+any is `unknown`, else `ok`), `actor`, `shebang`, `impl` (the bash that ran Svar), `work`, `cwd`, `args`, `lines`
 (name to state) and `observed` (when).
 
 ### 5.3 The plan
@@ -389,7 +389,7 @@ the lines it waits for and its effect, plus `"bash":true` for a chunk, `"each":"
 | 2 | The script or the arguments could not be read. Nothing ran |
 | 4 | Integrity or internal consistency failure. Argument failures precede execution; a runtime internal failure may follow earlier effects |
 
-The exit status of a bash chunk or command is in its `code`, not in svar's own exit status.
+The exit status of a bash chunk or command is in its `code`, not in Svar's own exit status.
 
 ## 7. One command in place of `bash -c`
 
@@ -417,7 +417,7 @@ h=$(printf '%s\0' "$@" | sha256sum); h=${h%% *}
 ```
 
 If the list that arrived differs, nothing runs (exit 4). When the one-command form is called from a native Windows
-process (Python, Node, PowerShell, cmd), svar refuses to run without this fingerprint, because that boundary changes
+process (Python, Node, PowerShell, cmd), Svar refuses to run without this fingerprint, because that boundary changes
 arguments silently: see [windows/README.md](windows/README.md). Inside bash, and for script files, it is optional.
 
 A command without @verify can be ok on exit 0. This does not independently prove its external effects.
@@ -457,7 +457,7 @@ Inside a `|*` item: `SVAR_ITEM`, `SVAR_INDEX`.
 | Loses a quote, a newline or 8,000 characters in an argument | Commands and data go through files and pipes; `--len`, `--sha256`, `--argv-sha256` |
 | Splices data into a command line | Blocks, `{name.path}`, pipes, `SVAR_ITEM` |
 | Says a file was written | `write` reads it back and compares the sha256 |
-| Leaves a server running | `@serve` stops what it started, also when svar exits early |
+| Leaves a server running | `@serve` stops what it started, also when Svar exits early |
 | Runs unrelated steps one by one | Waves, `\|*` |
 | Runs everything again after one failure | `--again` |
 | Forgets who ran what, and where | No actor, no run. `actor`, `cwd` and `observed` are in the record |
@@ -474,7 +474,7 @@ identically; clipping that counts an emoji as one character; `{name.path}` opene
 
 The defects of bash on Windows that we met on the way are written up in [windows/README.md](windows/README.md)
 (日本語: [windows/README.ja.md](windows/README.ja.md), ledger: [docs/HOLES.md](docs/HOLES.md)), with scripts to
-reproduce them in `repro/`. svar is built so that its own work does not cross those boundaries.
+reproduce them in `repro/`. Svar is built so that its own work does not cross those boundaries.
 
 ## 11. Fences (tests)
 
@@ -499,8 +499,8 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 
 ## 12. Ideas it stands on
 
-- **rye-fences**: a fence that never runs is not green; a permission without a reason is a fence taken down; do not write as present what was only true once. In svar: empty commands are refused, `@idem` and `@pure` need a reason, the reply is written from this run's observations, and the fences themselves are tested by breaking the interpreter.
-- **berylx**: compose first, run second; say what a step may touch; confirm a write by reading it back; after an unknown outcome, reconcile instead of sending again. In svar: `--plan`, `effect`, `@verify`, `--again`.
+- **rye-fences**: a fence that never runs is not green; a permission without a reason is a fence taken down; do not write as present what was only true once. In Svar: empty commands are refused, `@idem` and `@pure` need a reason, the reply is written from this run's observations, and the fences themselves are tested by breaking the interpreter.
+- **berylx**: compose first, run second; say what a step may touch; confirm a write by reading it back; after an unknown outcome, reconcile instead of sending again. In Svar: `--plan`, `effect`, `@verify`, `--again`.
 
 ## 13. History
 
