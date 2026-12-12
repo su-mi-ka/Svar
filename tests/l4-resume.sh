@@ -75,8 +75,13 @@ check 'reply names the reused line separately' reply_has '前の走りで確か�
 # Even when a previous line's output is unchanged, its hidden side effects matter.
 sed 's/printf p >> source/printf P >> source/' scenario.svar >updated
 mv -- updated scenario.svar
-run 0 --again "$work"
+run 3 --again "$work"
 check 'raw reruns after same-output reexecution' bytes_are raw bbb
+# 0.11.0: reader reads source by name and gets the same output, but source may have side effects and ran
+# again. reader is not run twice; its earlier result is kept as unknown.
+check 'reader not run twice after same-output reexecution' bytes_are reader rr
+check 'reader kept as unknown' voice_has reader '"state":"unknown"'
+check 'reply names the possibly stale line' reply_has '前の走りの結果のまま（上の行が走り直したので、まだ正しいかは分からない）: reader'
 
 # A changed retry policy makes this a changed instruction.
 cat >scenario.svar <<'SCENARIO'

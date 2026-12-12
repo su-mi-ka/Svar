@@ -39,6 +39,8 @@ The numbers match the project ledger. #6 concerns svar itself. #8 applies to Bas
 | 16 | A CR written as `$'\r'` inside `$( … )` is dropped. | Git Bash and MSYS2 Bash | Bash behavior; svar cannot change it. Build the string outside the substitution. |
 | 17 | Windows PowerShell 5.1 started in a directory whose name contains `[` `]` reports another location. | Any parent → PowerShell 5.1 | Outside svar. Run `Set-Location -LiteralPath` first. |
 | 18 | `cygpath` under `LC_ALL=C` drops non-ASCII characters from the path and exits 0. | Git Bash and MSYS2 | svar converts paths under a UTF-8 locale. |
+| 19 | Inside svar on Windows, `/dev/null` given to a native Windows program is not translated, and the program can fail while its other output looks normal (`curl -o /dev/null` exits 23). | svar → native Windows program | Caused by the `MSYS_NO_PATHCONV=1` that svar passes to children (README 4.11). Use `nul`, or a file in the work directory. |
+| 20 | A non-ASCII argument passed from Git Bash to a native Windows program can arrive garbled (a Japanese JSON body sent with `curl -d` reached the server as different bytes). | Git Bash → native Windows program | Pass the data through a UTF-8 file (`curl --data-binary @file`). The conversion that changed it is not verified. |
 
 ## Native Windows → Git Bash (#1–#4, #9)
 
@@ -128,6 +130,11 @@ Measured on 2026-12-12 with Git Bash 5.3.15, MSYS2 Bash 5.3.20-3 and Bash 5.3.9 
 
 - **#6. Locale propagation.** svar 0.4.0 exported its internal `LC_ALL=C` to `sh(…)` and `wsl(…)` children. For an MSYS child this moved the observed #1 ceiling to 8,191. Version 0.4.1 restored the caller's locale for children.
 - **#8. Pipeline status.** The default status of a pipeline is that of the last stage. A successful output filter can hide an earlier test failure on any Bash. Use `@expect` or `@reject` to verify the expected result.
+
+## Native programs started from svar (#19, #20)
+
+- **#19. `/dev/null` for native programs.** svar gives children `MSYS_NO_PATHCONV=1`, so an argument that starts with `/` reaches a Windows program unchanged. That includes `/dev/null`: on 2026-12-13 `curl -s -o /dev/null -w '%{http_code}' URL` printed `200` and still exited 23 inside svar, and 0 outside it. In a line that runs a native Windows program, write `nul` instead, or a file in the work directory.
+- **#20. Non-ASCII arguments to native programs.** On the same day `curl -d '{"body":"二行目"}'` from Git Bash stored different bytes on a local server; the same body sent with `--data-binary @file` (UTF-8) arrived intact. Which conversion changed the argument was not verified.
 
 ## Claude Code on Windows
 

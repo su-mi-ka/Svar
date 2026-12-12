@@ -23,7 +23,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.10.0
+SVAR_VERSION=0.11.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 if [[ -v LC_ALL ]]; then CHILD_LC=(env "LC_ALL=$LC_ALL"); else CHILD_LC=(env -u LC_ALL); fi
@@ -104,6 +104,8 @@ declare -A MSG_EN=(
   [rt_reuse_verify_failed]='previously ok, but @verify failed on this run. No resend without @idem'
   [rt_reuse_verified]='the action from the previous run was verified on this run without resending'
   [rt_reuse_unknown]='the previous run sent the action, but its effect is unknown. No resend without @idem. Verify the effect.'
+  [rt_reuse_upstream]='line "%s" above ran again, so the earlier result may be stale. Not run again; mark this line @pure or @idem to run it again'
+  [rt_serve_probe_last]='last readiness check (exit %s): %s'
   [rt_guard_skip]='receiver "%s" was not ok (%s)'
   [rt_dep_skip]='dependency "%s" was skipped'
   [rt_unverified]='action sent, but @verify could not confirm its effect'
@@ -143,6 +145,9 @@ declare -A MSG_EN=(
   [rt_reply_failed]='Failed: %s'
   [rt_reply_skipped]='Skipped: %s'
   [rt_reply_served]='Started and stopped at the end of the run: %s'
+  [rt_reply_stale]='Earlier result kept, possibly stale because a line above ran again: %s'
+  [rt_stale_item]='%s (after "%s" ran again)'
+  [rt_reply_noisy]='Exited 0 but wrote to stderr, with no success condition (add @strict, @expect, @reject or @verify to judge it): %s'
   [rt_empty_run]='Nothing ran.'
   [rt_reply_literal]='Passed to Bash unchanged (Svar does not substitute inside Bash blocks): %s'
   [rt_literal_item]='%s (line %s)'
@@ -152,7 +157,7 @@ declare -A MSG_EN=(
   [rt_refused]='Command not run because the input failed validation: %s'
   [bad_language]='Unsupported SVAR_LANG "%s". Use en or ja.'
   [catalog_error]='svar: missing or invalid message %s [%s]'
-  [help]='svar 0.10.0 — run Bash scripts and named steps
+  [help]='svar 0.11.0 — run Bash scripts and named steps
 Usage: svar [--as NAME] [--in DIR] [--again WORK] [--plan] [--brief] FILE [ARG ...]
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -c COMMAND
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -s < COMMAND_FILE
@@ -244,6 +249,8 @@ declare -A MSG_JA=(
   [rt_reuse_verify_failed]='前の走りでは ok だったが、今回は読み戻せなかった（@verify）。@idem が無いので送り直さない'
   [rt_reuse_verified]='前の走りで送った物を、今回読み戻せた（送り直していない）'
   [rt_reuse_unknown]='前の走りで送ったまで（効いたかは分からない）。@idem が無いので送り直さない。読み戻して確かめて'
+  [rt_reuse_upstream]='上の行「%s」が走り直したので、前の結果がまだ正しいかは分からない（走らせ直さない。@pure か @idem を付ければ走り直す）'
+  [rt_serve_probe_last]='確かめの最後（終了 %s）: %s'
   [rt_guard_skip]='前の「%s」が ok ではなかった（%s）'
   [rt_dep_skip]='読む相手「%s」が起きなかった'
   [rt_unverified]='送ったが、効いたことを読み戻せなかった（@verify）'
@@ -283,6 +290,9 @@ declare -A MSG_JA=(
   [rt_reply_failed]='失敗した: %s'
   [rt_reply_skipped]='起こさなかった: %s'
   [rt_reply_served]='起こしておいて、終わりに止めた: %s'
+  [rt_reply_stale]='前の走りの結果のまま（上の行が走り直したので、まだ正しいかは分からない）: %s'
+  [rt_stale_item]='%s（上の「%s」が走り直した）'
+  [rt_reply_noisy]='終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: %s'
   [rt_empty_run]='何も走らなかった'
   [rt_reply_literal]='bash の塊の中なので、埋めずにそのまま bash へ渡した（svar は bash の塊の中を埋めない）: %s'
   [rt_literal_item]='%s（%s 行目）'
@@ -292,7 +302,7 @@ declare -A MSG_JA=(
   [rt_refused]='受け取りが壊れていたので走らせなかった: %s'
   [bad_language]='SVAR_LANG「%s」は使えない。en か ja を指定してください。'
   [catalog_error]='svar: メッセージ %s [%s] が無いか、書式が違います'
-  [help]='svar 0.10.0 — Bash の台本と名前つきの行を走らせる
+  [help]='svar 0.11.0 — Bash の台本と名前つきの行を走らせる
 使い方: svar [--as 名前] [--in 道] [--again 置き場] [--plan] [--brief] 記術 [引数…]
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -c 命令
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -s < 命令ファイル
@@ -979,6 +989,20 @@ run_each() {
   else EST=ok; put "$i" code 0; fi
 }
 
+# serve_probe_note 行 — 起きなかった時、確かめの最後の結果（終了コードと、標準エラーか標準出力の尻）を、行の err の後ろに足す。
+# 起きなかった訳を、作業の記録まで降りずに最初の返りで読めるようにする（起こした物を止めた後に呼ぶ）
+serve_probe_note() {
+  local P=$W/$1 c t=''
+  [[ -f $P.s.code ]] || return 0
+  c=$(<"$P.s.code")
+  [[ -s $P.s.err ]] && t=$(<"$P.s.err")
+  [[ -z ${t//[[:space:]]/} && -s $P.s.out ]] && t=$(<"$P.s.out")
+  while [[ $t == *$'\r' || $t == *$'\n' ]]; do t=${t%?}; done
+  cp_tail t "$t" 300
+  msg rt_serve_probe_last "$c" "$t"
+  { [[ -s $P.err ]] && printf '\n'; printf '%s\n' "$MSG"; } >>"$P.err"
+}
+
 # ---------- 起こしたままにする（@serve）: 複数のシェルが同時に生きて、互いに渡し合う ----------
 # serve_line 行 命令 場所 — 命令を裏で起こし、確かめ（@serve の中の呼び出し）が通ったら「起きた」として先へ進む。
 # 起こした物は、全部の行が終わった時（と、svar が途中で終わる時）に必ず止める。起こしっぱなしにしない
@@ -1001,6 +1025,7 @@ serve_line() {
     now_us now; left=$((end - now))
     if ((left <= 0)); then
       stop_one "$i"
+      serve_probe_note "$i"
       msg rt_serve_wait "$lim"; EST=err EREASON=$MSG; return
     fi
     # 確かめも、締切の残りまでしか待たない（締切を過ぎて通った確かめを「起きた」にしない）
@@ -1102,6 +1127,7 @@ stop_services() { # 全部の行が終わったら、起こした物を書いた
 # 前の走りで ok だった行は、同じ仕事（記術の字・起こした場所・読む相手の結果が同じ）なら走らせ直さない。
 # 前に「送ったまで」（unknown）だった行は、読み戻し（@verify）が今回通れば ok。通らなければ @idem の時だけ送り直す。
 # err と skipped の行、字や読む相手が変わった行は、ふつうに走らせる。
+# 上の外へ効きうる行が今回走ったなら、前に ok だった行も使い回さない（@pure・read・say・@idem は走り直し、ほかは unknown）。
 declare -A PREV=()
 load_prev() {
   local f n
@@ -1129,6 +1155,17 @@ same_work() { # same_work 行 — 前の走りと同じ仕事か
   fi
   return 0
 }
+# upstream_ran 行 — 上の外へ効きうる行（TRIG）のうち、今回走った物（使い回していない・飛ばしていない）があるか。あれば UPK に入れる。
+# do_run が、外へ効きうる上の行が全部終わってから、この行を起こす（ready_line の TLOW）
+upstream_ran() {
+  local k
+  for ((k = 0; k < $1; k++)); do
+    ((TRIG[k])) || continue
+    [[ -f $W/$k.reused || $(<"$W/$k.state") == skipped ]] && continue
+    UPK=$k; return 0
+  done
+  return 1
+}
 keep_prev() { # keep_prev 行 前の番号 — 前の走りの出力を、今回の置き場へ写す
   local f
   for f in out err code items wrote; do [[ -f $AGAIN_FROM/$2.$f ]] && cp -- "$AGAIN_FROM/$2.$f" "$W/$1.$f"; done
@@ -1154,6 +1191,15 @@ again_line() {
     else
       put "$i" verified true; AST=ok
     fi
+    return 0
+  fi
+  # 上の行のうち外へ効きうる行が今回走ったなら、名前で読んでいなくても、その行が変えた物を読んでいるかもしれない。
+  # 読むだけの行（@pure・read・say）と @idem の行は走り直す。それ以外は二度やらず、前の結果のまま unknown にする
+  if [[ $ps == ok || $ps == unknown ]] && upstream_ran "$i"; then
+    ((PURE[i] || IDEM[i])) && return 0
+    [[ ${KIND[i]} == say || ${KIND[i]} == read ]] && return 0
+    keep_prev "$i" "$j"; put "$i" reused true; put "$i" stale "${NAME[UPK]}"
+    msg rt_reuse_upstream "${NAME[UPK]}"; AST=unknown AREASON=$MSG
     return 0
   fi
   case $ps in
@@ -1261,6 +1307,17 @@ line_lost() {
   [[ -f $W/$i.t0 ]] || put "$i" t0 "$EPOCHREALTIME"
   [[ -f $W/$i.name ]] || put "$i" name "${NAME[i]}"
   put "$i" state err; put "$i" reason "$MSG"; put "$i" t1 "$EPOCHREALTIME"
+}
+# noisy_ok 行 — ok の行が、標準エラーに何か書いていて、成功の条件（@strict・@expect・@reject・@verify）を一つも書いていないか。
+# 終了 0 でも、パイプの途中の失敗はここにしか出ない。返事で「できたと言える」に混ぜない（状態と終了コードは変えない）
+noisy_ok() {
+  local i=$1 e
+  [[ ${KIND[i]} == write || ${KIND[i]} == say || ${KIND[i]} == read || -n ${SVK[i]} ]] && return 1
+  ((STRICT[i])) && return 1
+  [[ -n ${EXPR[i]}${REJ[i]}${VKIND[i]} ]] && return 1
+  [[ -s $W/$i.err ]] || return 1
+  e=$(<"$W/$i.err")
+  [[ $e == *[![:space:]]* ]]
 }
 effect_of() {
   case ${KIND[$1]} in
@@ -1374,6 +1431,7 @@ emit() {
   [[ -f $W/$i.wrote ]] && extra+=",\"wrote\":$(<"$W/$i.wrote")"
   [[ -f $W/$i.items ]] && extra+=",\"items\":$(<"$W/$i.items")"
   [[ -f $W/$i.reused ]] && extra+=",\"reused\":true"
+  if [[ -f $W/$i.stale ]]; then local sa; jset sa "$(<"$W/$i.stale")"; extra+=",\"stale_after\":$sa"; fi
   [[ -f $W/$i.pid ]] && extra+=",\"serving\":true"
   if [[ -f $W/$i.cwd ]]; then local cw; jset cw "$(<"$W/$i.cwd")"; extra+=",\"cwd\":$cw"; fi
   [[ -n $ONE_NORM ]] && extra+=",\"normalized\":\"$ONE_NORM\""
@@ -1418,6 +1476,8 @@ ready_line() {
   if ((ISBASH[i])); then ((DP >= i)) || return 1
   elif ((BARR[i] >= 0)); then ((DONE[BARR[i]])) || return 1
   fi
+  # --again では、外へ効きうる上の行が全部終わってから起こす（走り直したかを見て、使い回すかを決めるため）
+  ((AGW[i] && TLOW < i)) && return 1
   return 0
 }
 do_run() {
@@ -1430,15 +1490,22 @@ do_run() {
   # SVAR_PAR に満たなければ、すぐ始まる。関係の無い行は待たない（波の壁を置かない）。
   # bash の塊は上の全部を待ち、塊の後ろの行はその塊を待つ（書いた順を守る）。
   # 声は前と同じ順（波の順、同じ波の中は書いた順）で、その波の行が全部終わった所で出す
-  local maxw=0 w i d running=0 nextw=0 low=0 fin=0 got DP=0
-  local -a WL=() STARTED=() DONE=() PIDOF=()
-  for ((i = 0; i < N; i++)); do STARTED[i]=0 DONE[i]=0 READERS[i]=''; done
+  local maxw=0 w i d running=0 nextw=0 low=0 fin=0 got DP=0 TLOW=0
+  local -a WL=() STARTED=() DONE=() PIDOF=() TRIG=() AGW=()
+  for ((i = 0; i < N; i++)); do
+    STARTED[i]=0 DONE[i]=0 READERS[i]='' TRIG[i]=0 AGW[i]=0
+    # --again の時だけ: 外へ効きうる行（読むだけでも @serve でもない行）と、上のそれを待ってから使い回しを決める行
+    [[ -n $AGAIN_FROM && -z $PURE_ORIG ]] || continue
+    [[ -z ${SVK[i]} && ${KIND[i]} != say && ${KIND[i]} != read ]] && ((!PURE[i])) && TRIG[i]=1
+    [[ -z ${SVK[i]} && ${KIND[i]} != write ]] && AGW[i]=1
+  done
   for ((i = 0; i < N; i++)); do
     ((WAVE[i] > maxw)) && maxw=${WAVE[i]}
     WL[WAVE[i]]+="$i "
     for d in ${DREAD[i]-}; do READERS[d]+=" $i"; done
   done
   while ((fin < N)); do
+    while ((TLOW < N)) && ((!TRIG[TLOW] || DONE[TLOW])); do ((TLOW++)); done
     for ((i = low; i < N && running < SVAR_PAR; i++)); do
       ((STARTED[i])) && continue
       ready_line "$i" || continue
@@ -1486,12 +1553,16 @@ do_run() {
   stop_services
   check_msg_error
   # 返事: 言ってよい事を状態ごとに分ける。前の走りの結果を使った行は、今回の観測と混ぜない
-  local done_=() kept=() sent=() failed=() skipped=() served=() lines=() st txt k a s lj=''
+  local done_=() noisy=() kept=() sent=() stale=() failed=() skipped=() served=() lines=() st txt k a s lj=''
   for ((i = 0; i < N; i++)); do
     st=$(<"$W/$i.state")
     case $st in
-      ok) if [[ -f $W/$i.reused ]]; then kept+=("${NAME[i]}"); else done_+=("${NAME[i]}"); fi ;;
-      unknown) sent+=("${NAME[i]}") ;; err) failed+=("${NAME[i]}") ;; *) skipped+=("${NAME[i]}") ;;
+      ok) if [[ -f $W/$i.reused ]]; then kept+=("${NAME[i]}")
+          elif noisy_ok "$i"; then noisy+=("${NAME[i]}")
+          else done_+=("${NAME[i]}"); fi ;;
+      # 前の結果のままの行は、どの行が走り直したせいかを名前で添える（関係の無さそうな行が unknown になった訳を、一目で読めるように）
+      unknown) if [[ -f $W/$i.stale ]]; then msg rt_stale_item "${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG"); else sent+=("${NAME[i]}"); fi ;;
+      err) failed+=("${NAME[i]}") ;; *) skipped+=("${NAME[i]}") ;;
     esac
     [[ -f $W/$i.stopped ]] && served+=("${NAME[i]}")
     jset k "${NAME[i]}"; lj+="$k:\"$st\","
@@ -1503,8 +1574,10 @@ do_run() {
     printf -v "$1" '%s' "$_jo"
   }
   ((${#done_[@]})) && { join txt "${done_[@]}"; msg rt_reply_done "$txt"; lines+=("$MSG"); }
+  ((${#noisy[@]})) && { join txt "${noisy[@]}"; msg rt_reply_noisy "$txt"; lines+=("$MSG"); }
   ((${#kept[@]})) && { join txt "${kept[@]}"; msg rt_reply_kept "$txt"; lines+=("$MSG"); }
   ((${#sent[@]})) && { join txt "${sent[@]}"; msg rt_reply_sent "$txt"; lines+=("$MSG"); }
+  ((${#stale[@]})) && { join txt "${stale[@]}"; msg rt_reply_stale "$txt"; lines+=("$MSG"); }
   ((${#failed[@]})) && { join txt "${failed[@]}"; msg rt_reply_failed "$txt"; lines+=("$MSG"); }
   ((${#skipped[@]})) && { join txt "${skipped[@]}"; msg rt_reply_skipped "$txt"; lines+=("$MSG"); }
   ((${#served[@]})) && { join txt "${served[@]}"; msg rt_reply_served "$txt"; lines+=("$MSG"); }
@@ -1517,7 +1590,7 @@ do_run() {
   local IFS=$'\n'; txt="${lines[*]}"; unset IFS
   [[ -z $txt ]] && { msg rt_empty_run; txt=$MSG; }
   local state=ok rc=0
-  if ((${#failed[@]})); then state=err rc=1; elif ((${#sent[@]})); then state=unknown rc=3; fi
+  if ((${#failed[@]})); then state=err rc=1; elif ((${#sent[@]} + ${#stale[@]})); then state=unknown rc=3; fi
   jset txt "$txt"; jset a "$ACTOR"; jset s "$SHEBANG"; local wj; jset wj "$W"
   local obs; printf -v obs '%(%Y-%m-%dT%H:%M:%S%z)T' -1
   local cj aj=''; jset cj "${SVAR_IN:-$PWD}"

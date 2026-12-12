@@ -91,6 +91,14 @@ declare -A WHY=(
   [brief_no_full]='軽い返りで、切った出力の全文の道を返さない'
   [literal_off]='bash の塊の {名.欄} を知らせない'
   [literal_any_name]='上で付いていない名前の {名.欄} まで知らせる'
+  [again_upstream]='--again で、上の外へ効きうる行が走り直しても、名前で読んでいない下の行の古い ok を使い回す'
+  [again_upstream_wait]='--again で、上の外へ効きうる行が終わる前に、下の行の使い回しを決める（読むだけの行が古い中身を読む）'
+  [again_upstream_skip]='--again で、今回飛ばした上の行まで走り直したと数える'
+  [again_stale_rc]='--again で、前の結果のまま unknown にした行があっても終了 0 にする'
+  [reply_noisy]='終了 0 で標準エラーに出力があり、成功の条件の無い行も「できたと言える」に入れる'
+  [serve_probe_silent]='@serve が起きなかった時、確かめの最後の結果を err に載せない'
+  [again_upstream_write]='--again で、中身が変わらず書き直さなかった write まで走り直したと数える'
+  [reply_stale_cause]='前の結果のままの行の返事に、どの行が走り直したせいかを添えない'
 )
 swap() { # swap ファイル 元の字 新しい字 — 正規表現を使わずに、最初の一か所を置き換える。当たらなければ 1
   local s; s=$(cat "$1"; printf x); s=${s%x}
@@ -190,13 +198,21 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     brief_no_full) swap "$f" $'  [[ -n $TRUNC ]] && extra+=",\\"truncated\\":{${TRUNC%,}}"\n  if [[ -f $W/$i.wrote ]]; then wb=' $'  :\n  if [[ -f $W/$i.wrote ]]; then wb=' ;;
     literal_off) swap "$f" '  literal_refs "$i" "$body" "$l0"' '  :' ;;
     literal_any_name) swap "$f" '[[ $nm != _ && -n ${IDX[$nm]+x} ]] && LIT' '[[ $nm != _ ]] && LIT' ;;
+    again_upstream) swap "$f" 'if [[ $ps == ok || $ps == unknown ]] && upstream_ran "$i"; then' 'if false; then' ;;
+    again_upstream_wait) swap "$f" '  ((AGW[i] && TLOW < i)) && return 1' '  :' ;;
+    again_upstream_skip) swap "$f" '[[ -f $W/$k.reused || $(<"$W/$k.state") == skipped ]] && continue' '[[ -f $W/$k.reused ]] && continue' ;;
+    again_stale_rc) swap "$f" 'elif ((${#sent[@]} + ${#stale[@]})); then' 'elif ((${#sent[@]})); then' ;;
+    reply_noisy) swap "$f" '          elif noisy_ok "$i"; then' '          elif false; then' ;;
+    serve_probe_silent) swap "$f" '      serve_probe_note "$i"' '      :' ;;
+    again_upstream_write) swap "$f" '[[ -f $W/$k.reused || $(<"$W/$k.state") == skipped ]] && continue' '[[ ( -f $W/$k.reused && ${KIND[k]} != write ) || $(<"$W/$k.state") == skipped ]] && continue' ;;
+    reply_stale_cause) swap "$f" 'msg rt_stale_item "${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG")' 'stale+=("${NAME[i]}")' ;;
     *) echo "知らない壊し方: $1"; return 1 ;;
   esac || { echo "壊せなかった（置き換えが当たらない）: $1"; return 1; }
   cmp -s "$HERE/bin/svar" "$f" && { echo "壊せなかった（置き換えが当たらない）: $1"; return 1; }
   bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
   return 0
 }
-ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name'
+ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause'
 red=0 green=0 miss=0 MISSED=() GREEN=()
 for k in ${SVAR_MUT:-$ALL}; do
   mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }

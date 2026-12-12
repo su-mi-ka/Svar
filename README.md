@@ -18,7 +18,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.10.0 (`bin/svar`).
+This document specifies Svar 0.11.0 (`bin/svar`).
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ## Contents
@@ -279,7 +279,7 @@ lines that wait for it start while it is still running.
 
 - If the process ends before the check passes, the line is `err`.
 - After readiness, `@expect` checks the service's stdout so far and `@reject` checks its stdout and stderr. A mismatch stops the service with `err`. If these pass, `@verify` runs once within the remaining startup deadline. A failed read-back stops the service with `unknown`. Conditional dependents start only after these checks pass.
-- If the check does not pass within `@timeout` seconds (`SVAR_SERVE_WAIT`, 30, when there is none), Svar stops the process and the line is `err`.
+- If the check does not pass within `@timeout` seconds (`SVAR_SERVE_WAIT`, 30, when there is none), Svar stops the process and the line is `err`. The exit code and the tail of the last check's stderr (or stdout) are added to the line's `err`, so the first reply says why it was not ready.
 - When all lines are done, and also when Svar itself exits early, every served process group gets TERM, and KILL two seconds later if it is still there. A separate guard also attempts cleanup after the parent is killed. This is asynchronous and scoped to the process group; detached daemons, processes escaping that group and remote operating systems are not covered.
 - Readiness checks, including read, get the remaining deadline and a one-second TERM-to-KILL grace. The process and deadline are checked again before accepting readiness. A service that exits on its own before cleanup is err with stopped:false and exited; already executed downstream effects are not rolled back.
 - Each stopped service adds a voice line `{"line":N,"name":"...","stopped":true,"out":"...","err":"..."}`, and the reply names it.
@@ -306,16 +306,19 @@ Every run leaves its work directory (`summary.work`). `svar --again WORK script`
 | Earlier state of the line | What happens now |
 |---|---|
 | `ok`, and it is the same work (same text, same place, same arguments, same results read) | Not run again. A `@verify` is checked again; if it now fails the line is `unknown` (re-sent only with `@idem`) |
+| `ok` or `unknown`, same work, but a line above that may have side effects ran in this run | Read-only lines (`@pure`, `read`, `say`) and `@idem` lines run again, after those lines above have finished. Other lines are not run twice: the earlier result is kept as `unknown`, with `stale_after` naming the line that ran |
 | `unknown` (sent, not confirmed) | If its `@verify` passes now, `ok` without re-sending. If not: re-sent with `@idem`, otherwise it stays `unknown` |
 | `err`, `skipped`, or the text or anything it reads has changed | Runs normally |
 | a directly executed plain Bash file | Always executed again, since it may inspect its own path and full bytes |
 | a bash chunk | Runs again when any line before it ran again; so does everything after that chunk |
-| `write` | Not written again when the target already holds the same bytes |
+| `write` | Not written again when the target already holds the same bytes. Such a write does not count as having run for the lines below it |
 | `@serve` | Started every time |
 
 An err result can still have partial side effects. Review failed steps before using --again, which reruns them.
 
 Changes in environment variables or external resources are not automatically tracked. Use @verify or a fresh run when these determine validity.
+
+A line can read what an earlier line changed without naming it (a file it wrote, a database it updated). Svar cannot see that, so in `--again` a line above that ran again (not reused, not skipped) and may have side effects makes the earlier results below it unknowable. Lines that only read run again; lines that may have effects are not repeated and stay `unknown` until checked. Mark a line `@pure` (it only reads) or `@idem` (running it twice is harmless) when it should simply run again. In `--again` such lines start only after the lines above that may have side effects have finished.
 
 The reply separates what was done in this run from what was confirmed in the earlier one.
 
@@ -371,8 +374,13 @@ Standard output carries one JSON object per line.
 
 The last line is `{"reply":{"text":"..."},"summary":{...}}`. The text has one line per group that is not empty:
 
-Completed; confirmed in a previous run; sent with effect unconfirmed; failed; skipped; services started and stopped.
+Completed; exited 0 but wrote to stderr with no success condition; confirmed in a previous run; sent with effect unconfirmed;
+kept from the previous run but possibly stale (each with the line above that ran again); failed; skipped; services started and stopped.
 Only groups present in this run are included.
+
+A line that exits 0 but writes to stderr, and has none of `@strict`, `@expect`, `@reject` or `@verify`, is still `ok` (the state and
+exit code do not change), but the reply does not put it under "Completed": a pipeline such as `grep x missing.log | wc -l` exits 0
+with its failure only on stderr. Add one of those marks to let Svar judge the line.
 
 The agent says "done" only within this reply. `summary` holds `state` (`err` if any line is `err`, else `unknown` if
 any is `unknown`, else `ok`), `actor`, `shebang`, `impl` (the bash that ran Svar), `work`, `cwd`, `args`, `lines`
@@ -549,6 +557,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.8.0 | A superset of bash (chunks, script arguments, files without an actor line). `--in`, `@in`, `write`, `{name.path}`, `--again`, `\|*`, `@serve`, head-and-tail clipping by code point, CR LF only, `SVAR_LANG`. The Python implementation is gone |
 | 0.9.0 | No wave barrier: a line starts when what it waits for has finished. `--brief` / `SVAR_BRIEF`. `literal` for `{name....}` left in bash chunks. Fences for many shells calling at once |
 | 0.10.0 | `--brief` follows two rules: fields that repeat the defaults are left out (also from lines that are not `ok`), and output is hidden only when every line that read it ended `ok`. `out_file` became `out_path`, the whole path |
+| 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License
 

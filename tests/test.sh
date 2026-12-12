@@ -131,6 +131,15 @@ As t, plz.
 E
 t1=$EPOCHREALTIME
 ok timeout_unknown '((RC == 3)) && field 待つ "時間切れ" && (( ${t1%.*} - ${t0%.*} < 4 ))'
+# TERM を無視する子も、@timeout の 1 秒後の KILL で止まる（timeout -k の役目。Windows の sleep は TERM だけで止まるので、
+# 上の柵では -k の有る無しが見えなかった・2026-12-13）
+t0=$EPOCHREALTIME
+run tmo_ign <<'E'
+As t, plz.
+@timeout(1) 粘る = sh("trap '' TERM; sleep 5")
+E
+t1=$EPOCHREALTIME
+ok timeout_kills_term_ignoring_child '((RC == 3)) && field 粘る "時間切れ" && (( ${t1%.*} - ${t0%.*} < 4 ))'
 t0=$EPOCHREALTIME
 run par <<'E'
 As t, plz.
@@ -540,7 +549,7 @@ mkdir -p "$T/ag"
 cat >"$T/ag.svar" <<'E'
 As t, plz.
 一 = sh("echo x >> cnt1; echo one")
-二 = sh("test -e flag")
+@pure("印のファイルがあるかを見るだけで何も書かない") 二 = sh("test -e flag")
 三 = 一 | sh("cat; echo y >> cnt3")
 E
 OUT=$(bash "$SVAR" --in "$T/ag" "$T/ag.svar" 2>&1); RC=$?; W1=$(work_of)
@@ -552,7 +561,8 @@ ok again_reruns_failed 'field 二 "\"state\":\"ok\"" && ! field 二 reused'
 ok again_reply_splits 'has "できたと言える: 二" && has "前の走りで確かめた（今回は走らせ直していない）: 一、三" && has "\"again\":"'
 sed -i 's/echo one/echo one; true/' "$T/ag.svar"
 OUT=$(bash "$SVAR" --in "$T/ag" --again "$W2" "$T/ag.svar" 2>&1); RC=$?
-ok again_changed_line_reruns '((RC == 0)) && [[ $(wc -l <"$T/ag/cnt1") -eq 2 && $(wc -l <"$T/ag/cnt3") -eq 1 ]] && ! field 一 reused && field 三 "\"reused\":true"'
+# 一は字が変わって走り直す（出力は同じ one）。三は一を名前で読み、一が外へ効きうる行なので、使い回さずに前の結果のまま unknown（二度やらない）
+ok again_changed_line_reruns '((RC == 3)) && [[ $(wc -l <"$T/ag/cnt1") -eq 2 && $(wc -l <"$T/ag/cnt3") -eq 1 ]] && ! field 一 reused && field 三 "\"reused\":true" && field 三 "\"state\":\"unknown\"" && field 三 "上の行「一」が走り直した"'
 OUT=$(bash "$SVAR" --again "$T/nonexistent" "$T/ag.svar" 2>&1); RC=$?
 ok again_missing_refuses '((RC == 2)) && has "--again の置き場"'
 cat >"$T/un.svar" <<'E'
@@ -593,6 +603,61 @@ ok again_write_same_kept '((RC == 0)) && field 書 "\"reused\":true" && field �
 echo 別 >"$T/agb/w.txt"
 OUT=$(bash "$SVAR" --in "$T/agb" --again "$W2" "$T/agw.svar" 2>&1); RC=$?
 ok again_write_rewrites_changed '((RC == 0)) && ! field 書 reused && [[ $(<"$T/agb/w.txt") == 同じ中身 ]]'
+# 上の外へ効きうる行が走り直したら、名前で読んでいない下の行も使い回さない（0.11.0）。
+# 外へ効きうる行は二度やらずに前の結果のまま unknown。読むだけの行と @idem の行は、上が終わってから走り直す
+mkdir -p "$T/agu"; printf 'v1\n' >"$T/agu/calc.txt"
+cat >"$T/agu.svar" <<'E'
+As t, plz.
+作 = sh("sleep 1; printf 'v1\n' > calc.txt")
+検 = sh("cat calc.txt; echo x >> cnt_k")
+@pure("ファイルを読むだけで何も書かない") 見 = sh("cat calc.txt")
+@idem("数えるファイルに足すだけで、何度やっても困らない") 数 = sh("echo x >> cnt_i")
+E
+OUT=$(bash "$SVAR" --in "$T/agu" "$T/agu.svar" 2>&1); RC=$?; W1=$(work_of)
+ok again_upstream_first '((RC == 0))'
+sed -i 's/v1/v2/' "$T/agu.svar"
+OUT=$(bash "$SVAR" --in "$T/agu" --again "$W1" "$T/agu.svar" 2>&1); RC=$?
+ok again_upstream_stale '((RC == 3)) && [[ $(wc -l <"$T/agu/cnt_k") -eq 1 ]] && field 検 "\"state\":\"unknown\"" && field 検 "\"reused\":true" && field 検 "\"stale_after\":\"作\"" && has "前の走りの結果のまま（上の行が走り直したので、まだ正しいかは分からない）: 検（上の「作」が走り直した）"'
+ok again_upstream_pure_after '! field 見 reused && field 見 "\"out\":\"v2\""'
+ok again_upstream_idem_reruns '[[ $(wc -l <"$T/agu/cnt_i") -eq 2 ]] && ! field 数 reused'
+# 中身の変わらなかった write は走り直したと数えない（何も直していない再開で、下が unknown にならない）。中身が変われば数える
+mkdir -p "$T/agv"
+cat >"$T/agv.svar" <<'E'
+As t, plz.
+設 = write("conf.txt") <<'END'
+同じ設定
+END
+使 = sh("cat conf.txt; echo x >> cnt_u")
+E
+OUT=$(bash "$SVAR" --in "$T/agv" "$T/agv.svar" 2>&1); W1=$(work_of)
+OUT=$(bash "$SVAR" --in "$T/agv" --again "$W1" "$T/agv.svar" 2>&1); RC=$?; W2=$(work_of)
+ok again_upstream_write_kept '((RC == 0)) && field 設 "\"reused\":true" && field 使 "\"state\":\"ok\"" && field 使 "\"reused\":true" && [[ $(wc -l <"$T/agv/cnt_u") -eq 1 ]]'
+echo 別 >"$T/agv/conf.txt"
+OUT=$(bash "$SVAR" --in "$T/agv" --again "$W2" "$T/agv.svar" 2>&1); RC=$?
+ok again_upstream_write_changed '((RC == 3)) && ! field 設 reused && field 使 "\"state\":\"unknown\"" && field 使 "\"stale_after\":\"設\"" && has "使（上の「設」が走り直した）" && [[ $(wc -l <"$T/agv/cnt_u") -eq 1 ]]'
+# 今回飛ばした上の行は、走り直したと数えない
+mkdir -p "$T/ags"
+cat >"$T/ags.svar" <<'E'
+As t, plz.
+@pure("印のファイルがあるかを見るだけで何も書かない") 前 = sh("test -e g")
+後 = 前?.sh("echo y >> c2")
+別 = sh("echo z >> c3")
+E
+OUT=$(bash "$SVAR" --in "$T/ags" "$T/ags.svar" 2>&1); W1=$(work_of)
+OUT=$(bash "$SVAR" --in "$T/ags" --again "$W1" "$T/ags.svar" 2>&1); RC=$?
+ok again_upstream_skipped_not_counted '((RC == 1)) && field 後 "\"state\":\"skipped\"" && field 別 "\"state\":\"ok\"" && field 別 "\"reused\":true" && [[ $(wc -l <"$T/ags/c3") -eq 1 ]]'
+
+# --- 終了 0 でも標準エラーに出力があり、成功の条件を書いていない行は、返事で「できたと言える」に混ぜない（0.11.0）---
+run noisy <<'E'
+As t, plz.
+件 = sh <<'SH'
+grep 'ERROR' 存在しないログ.txt | wc -l
+SH
+静 = sh("echo fine")
+@expect("x") 条 = sh("echo x; echo warn >&2")
+@strict 厳 = sh("echo fine; echo note >&2")
+E
+ok reply_noisy_named '((RC == 0)) && field 件 "\"state\":\"ok\"" && has "できたと言える: 静、条、厳" && has "終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: 件"'
 
 # --- |*: 受け手の出力の一行ごとに、同じ命令を並列で走らせる。項目は環境変数と標準入力で渡す ---
 run each --in "$T/site" <<'E'
@@ -672,6 +737,12 @@ As t, plz.
 @timeout(1) @serve(sh("false")) 遅 = sh("echo $$ > slow.pid; sleep 30")
 E
 ok serve_never_ready_is_stopped '((RC == 1)) && field 遅 起きなかった && ! kill -0 "$(<"$T/site/slow.pid")" 2>/dev/null'
+# 起きなかった時、確かめの最後の結果が最初の返りの err に載る（0.11.0）
+run serve_probe_last --in "$T/site" <<'E'
+As t, plz.
+@timeout(1) @serve(sh("echo 'HTTP 503 準備中' >&2; false")) 遅い = sh("echo $$ > slow2.pid; sleep 30")
+E
+ok serve_probe_last_in_err '((RC == 1)) && field 遅い 起きなかった && field 遅い "確かめの最後（終了 1）: HTTP 503 準備中" && ! kill -0 "$(<"$T/site/slow2.pid")" 2>/dev/null'
 kill "$(<"$T/site/slow.pid")" 2>/dev/null
 run serve_say <<'E'
 As t, plz.
