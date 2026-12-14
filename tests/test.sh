@@ -871,6 +871,8 @@ OUT=$(bash "$SVAR" --in "$T/exs" "$HERE/examples/superset.svar" 2>&1); RC=$?
 ok example_superset '((RC == 0)) && field sizes "alpha has 5 letters\\nbeta has 4 letters\\ngamma has 5 letters" && field page "\"verified\":true" && has "\"name\":\"ticker\",\"stopped\":true" && field bash:30 "\"out\":\"3\\nbuilt on "'
 
 source "$HERE/tests/l6-review.sh"
+source "$HERE/tests/expand.sh"
+source "$HERE/tests/hello.sh"
 OUT=$(SVAR="$SVAR" bash "$HERE/tests/serve-marks.sh" 2>&1); RC=$?
 ok serve_annotations '((RC == 0))'
 

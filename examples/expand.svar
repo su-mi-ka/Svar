@@ -1,0 +1,19 @@
+#!svar
+As Raphael, plz.
+
+# A step that writes steps: one line per word, each counting its letters.
+words = say("alpha\nbeta\ngamma")
+plan = words | sh <<'END'
+while IFS= read -r w || [[ -n $w ]]; do printf 'len_%s = sh("printf %%s %s | wc -c")\n' "$w" "$w"; done
+END
+
+# The written steps run as one more Svar, with every check. Their voices are named counts/len_alpha and so on.
+counts = plan | svar()
+
+# A fixed script is read before anything runs, nested ones too.
+check = counts?.svar <<'END'
+total = sh("echo 3 words")
+again = svar <<'IN'
+done = say("nested")
+IN
+END

@@ -14,11 +14,13 @@ into the language:
 - **Svar declarations are checked before execution.** An unknown call, an unknown mark, a name that does not exist yet, an unterminated string or an empty command stops the script before its first line runs.
 - **Text is never an argument.** Commands, blocks and data travel in files and pipes, so length, newlines, quotes and globbing cannot change them on the way.
 - **Independent steps run together.** Lines that do not read each other start in the same wave, `|*` fans one step out over the lines of an earlier output, and `@serve` keeps a process alive for later steps and manages its process group until the run ends.
+- **A step can write the next steps.** `gen | svar()` runs the statements another step wrote as one more Svar, with the same checks, and its lines join the voices as `run/name`. Fixed scripts are read, nested ones too, before the first line runs.
+- **A person can skip the ceremony.** A script that opens with `Hello, world` asks for the sudo password at the terminal; then the actor line and the reasons that Svar asks a program for are not needed.
 - **A second run can reuse prior results.** `--again` keeps what was verified, re-checks what was only sent, and runs only what has to run.
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.11.0 (`bin/svar`).
+This document specifies Svar 0.12.0 (`bin/svar`).
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ## Contents
@@ -46,6 +48,7 @@ bin/svar --brief examples/superset.svar       # run, and print a short reply (5.
 bin/svar --as me build.sh arg1 arg2           # any bash script, unchanged
 bin/svar --as me -s < command.sh              # one command, in place of bash -c (section 7)
 bin/svar --again /tmp/svar.XXXXXX script.svar # continue an earlier run (section 4.8)
+bin/svar examples/expand.svar                 # steps that write steps (section 4.12)
 bin/svar --help
 bin/svar --version
 ```
@@ -123,6 +126,9 @@ The spaces around `=` are required: `name=value` is bash, `name = sh("...")` is 
 construct (a here-document, a quote, a `\` continuation, an unclosed `(` or `{`) belongs to bash even when it looks
 like a statement; Svar asks `bash -n` whether the chunk so far is complete.
 
+**A person at a terminal.** A file whose first statement is `Hello, world` (also `Hello,world`, `Hello, World.`) is a
+mixed script opened by a person, not by a program. See section 4.13.
+
 **Arguments.** Everything after the script is the script's arguments: `$1`, `$2`, `$@` in bash chunks and in
 `sh` and `wsl` calls (`py` and `node` do not receive them). Svar's own options come before the script. With no
 script argument and a standard input that is not a terminal, the script is read from standard input.
@@ -159,6 +165,7 @@ A successful @verify proves only what its command actually checks.
 [marks] name = receiver ?| call      the same, only when receiver is ok
 [marks] name = receiver |* call      once per non-empty line of receiver's output, in parallel
 [marks] name = receiver ?|* call     the same, only when receiver is ok
+[marks] name = receiver | svar()     run the statements the receiver wrote (also ?|)
 
 call = NAME("string")  |  NAME <<END ... END  |  NAME <<'END' ... END
 ```
@@ -179,6 +186,7 @@ call = NAME("string")  |  NAME <<END ... END  |  NAME <<'END' ... END
 | `read`, `読む` | Reads a file | read-only |
 | `say`, `声` | Returns the string | read-only |
 | `write`, `書く` | Writes the block, or what is piped in, to the path (4.7) | reaches outside (writes a file) |
+| `svar`, `展開` | Runs Svar statements as one more Svar: a block, a string, or what is piped in (4.12) | may reach outside (read-only with `@pure`) |
 
 If Python or Node is not installed, only the lines that call it fail (exit code 127). Svar itself needs neither.
 
@@ -214,7 +222,7 @@ replaced when the line runs.
 | `@timeout(seconds)` | When it expires the line is `unknown`: it may or may not have run to the end |
 | `@expect("regex")` | Exit 0 is not enough: standard output must match, or the line is `err` |
 | `@reject("regex")` | Exit 0 is not enough: if standard output or standard error matches, the line is `err` |
-| `@verify(call)` | After `ok`, read back. If the read-back does not exit 0 the line is `unknown`. `say` and `write` cannot be the read-back, and it cannot be empty |
+| `@verify(call)` | After `ok`, read back. If the read-back does not exit 0 the line is `unknown`. `say`, `write` and `svar` cannot be the read-back, and it cannot be empty |
 | `@in("dir")` | Run this line in that directory (relative to `--in`). If it does not exist, the line is `err` with code 126 |
 | `@serve(call)` | Keep the process alive for later lines and stop it at the end (4.6) |
 | `.again(n)` | With `@idem`: run again until `ok`, at most n more times |
@@ -230,7 +238,9 @@ name that does not exist yet; a name given twice; `_` used as a name; `{_....}` 
 `@idem`; `@idem` or `@pure` without a reason; a string or block that is not closed; an unknown escape; unreadable
 characters at the end of a statement; a command or read-back with nothing in it (only blank lines and comments); a
 `write` without content; a pipe into a call that cannot read one; `--in` pointing at a directory that does not exist;
-a file that cannot be read.
+a file that cannot be read; a `svar` call without exactly one script, or with an empty one; a fixed `svar` script that
+would itself be refused (the note names its line, nested scripts included); `Hello, world` without a terminal or
+without the sudo password; `Hello, world` in a script that a step wrote.
 
 ## 4. Running
 
@@ -313,6 +323,7 @@ Every run leaves its work directory (`summary.work`). `svar --again WORK script`
 | a bash chunk | Runs again when any line before it ran again; so does everything after that chunk |
 | `write` | Not written again when the target already holds the same bytes. Such a write does not count as having run for the lines below it |
 | `@serve` | Started every time |
+| `svar` | Runs every time; the child gets the earlier expansion with `--again` and decides line by line. If a line above that may have side effects ran again, the child keeps its earlier results as `unknown` (`stale_after` names that line) |
 
 An err result can still have partial side effects. Review failed steps before using --again, which reruns them.
 
@@ -342,6 +353,57 @@ form does the same and adds `"normalized":"crlf"` to the voice when it did.
 - Svar sets `LC_ALL=C` for its own reading only, and hands the caller's locale back to every child.
 - In standard error, the path of the temporary command file is replaced by `svar:<name>`.
 
+### 4.12 Steps that write steps: `svar`
+
+```
+gen = sh <<'END'
+for f in *.md; do printf 'n_%s = sh("wc -l < %s")\n' "${f%.md}" "$f"; done
+END
+counts = gen | svar()
+```
+
+`svar` runs Svar statements as one more Svar, started by the same bash from the same file. The statements come from
+a block (`svar <<'END'`), a string (`svar("...")`) or the receiver's whole output (`gen | svar()`); exactly one of the
+three. The generated script needs no actor line: the actor is the parent's.
+
+- **Read before running.** A fixed script (a quoted block, or a string or block with no `{name...}`) is read by a child
+  `--plan` while the parent is still loading, nested `svar` calls included. If any of it would be refused, the parent
+  runs nothing and the note names the line inside. `--plan` shows the child's plan under `expands`; a script that comes
+  from a pipe or `{name...}` shows `"expands":"at run"` and is read by the child when it starts.
+- **Voices.** The child's lines are printed before the line's own voice, named `line/child` (nested: `a/b/c`). The reply
+  lists them in their groups, and `summary.lines` has every name.
+- **State.** The line is `ok` only when the child's exit code and its records agree: no `err`, no `unknown`. A failed
+  child line makes it `err`, an unconfirmed one `unknown`, a timeout `unknown`. A child that ends without its records
+  (refused, killed) is `err`, and a refusal says why. Nothing to expand (an empty or comment-only script) is `skipped`.
+  `{name.out}` is the child's reply; `expanded` has its counts and its work directory.
+- **Again.** `.again(n)` (with `@idem`) and `--again` hand the earlier expansion to the child, so child lines that were
+  `ok` do not run twice.
+- **Limits.** Nesting deeper than `SVAR_EXPAND_DEPTH` (8), or a script with more than `SVAR_EXPAND_MAX` (256) lines, is
+  refused before any of it runs. `SVAR_PAR` applies inside each child. A `@serve` inside a child stops when the child ends.
+- `svar` cannot be used with `|*`, `@serve`, `@strict` or as a read-back. A generated script cannot say `Hello, world`.
+
+### 4.13 A person at a terminal: `Hello, world`
+
+```
+Hello, world
+@idem tidy = sh("rm -f build/*.o")
+build = tidy.sh("make")
+```
+
+The checks that ask a program to name itself and to explain its permissions are for programs. A person opens the script
+with `Hello, world` instead of `As NAME, plz.`:
+
+1. Standard input must be a terminal. A program started by a harness has none, and is refused before anything runs.
+2. sudo asks for the password at the terminal, every time (`sudo -k`: cached credentials are neither used nor left
+   behind). The password never passes through Svar. On Windows, where `sudo.exe` asks for no password, Svar asks the
+   sudo of WSL (run Git Bash in Windows Terminal, so WSL can reach the terminal).
+3. The actor is the user sudo confirmed (`id -un`); `summary.human` is `true`.
+
+Then the actor line, the reasons for `@idem` and `@pure`, and `@idem` for `.again(n)` are not required. Everything that
+keeps the results honest stays: unknown calls and names, empty commands, `@verify`, the four states, the reply. A script
+that a step wrote cannot say `Hello, world` (it was written by a program), so the checks stay inside expansions.
+`--plan` reads such a script without asking for the password, because it runs nothing.
+
 ## 5. Output
 
 Standard output carries one JSON object per line.
@@ -365,6 +427,7 @@ Standard output carries one JSON object per line.
 | `verified` | Result of the read-back |
 | `wrote` | `bytes` and `sha256` of a `write` |
 | `items` | Counts of a `\|*` line |
+| `expanded` | Counts of a `svar` line (`lines`, `ok`, `err`, `unknown`, `skipped`) and the child's `work` |
 | `serving`, `stopped` | A served line while it runs, and when it was stopped |
 | `reused` | Under `--again`: the result comes from the earlier run |
 | `truncated`, `invalid_utf8`, `normalized` | What Svar did to the displayed text (4.9, 4.10) |
@@ -390,7 +453,8 @@ any is `unknown`, else `ok`), `actor`, `shebang`, `impl` (the bash that ran Svar
 
 `--plan` runs nothing and prints `{"plan":{"actor":...,"lines":[...]}}`: for each line its number, name, call, wave,
 the lines it waits for and its effect, plus `"bash":true` for a chunk, `"each":"receiver"` for `|*`, `"serve":true`,
-and `literal` (3.4).
+`literal` (3.4), and `expands` for a `svar` line (the child's plan, or `"at run"`). A script opened with `Hello, world`
+has `"human":true`.
 
 ### 5.4 Brief replies: `--brief`
 
@@ -473,6 +537,8 @@ A command without @verify can be ok on exit 0. This does not independently prove
 | `SVAR_MAX` | 4000 | Characters shown per field before clipping |
 | `SVAR_EACH_MAX` | 256 | Most items one `\|*` line may run |
 | `SVAR_SERVE_WAIT` | 30 | Seconds to wait for a `@serve` check |
+| `SVAR_EXPAND_DEPTH` | 8 | Deepest nesting of `svar` calls |
+| `SVAR_EXPAND_MAX` | 256 | Most lines one `svar` script may have |
 | `SVAR_BRIEF` | 0 | `1` prints the brief reply (5.4), like `--brief` |
 | `SVAR_WSL_DISTRO` | (none) | Distribution for `wsl` (`wsl.exe -d`) |
 | `SVAR_PYTHON`, `SVAR_NODE` | (none) | Path of the interpreter for `py` and `node` |
@@ -503,6 +569,10 @@ Inside a `|*` item: `SVAR_ITEM`, `SVAR_INDEX`.
 | Runs everything again after one failure | `--again` |
 | Forgets who ran what, and where | No actor, no run. `actor`, `cwd` and `observed` are in the record |
 | Trips over CR LF or a non-ASCII path on another machine | One interpreter; CR LF handled the same way everywhere; paths converted for the reader |
+| Generates commands and runs them unchecked | `svar`: generated statements are parsed and run with every check; a fixed script is read before anything runs |
+| Reports a parent step as done while a generated step failed | The `svar` line is `ok` only when the child's exit code and its records agree |
+| Recurses without end | `SVAR_EXPAND_DEPTH` and `SVAR_EXPAND_MAX`, checked before the child runs anything |
+| Pretends to be the person | `Hello, world` needs a terminal and the sudo password, now; a generated script cannot say it |
 
 ## 10. Platforms
 
@@ -513,6 +583,10 @@ Measured by the fences on both sides: a temporary directory whose name has a spa
 arguments with spaces, `*` and `$HOME` reaching `sh` and `wsl` unchanged; trailing CR LF removed
 identically; clipping that counts an emoji as one character; `{name.path}` opened from Python on Windows.
 
+On Windows every process start is expensive (a fork alone measured about 11 ms in Git Bash, 2026-12-14). Svar
+restores the caller's locale inside the child's own shell instead of going through `env`, which saved one process
+per command (about 14 ms each; 40 `sh` lines went from 1.4 to 1.1 seconds).
+
 The defects of bash on Windows that we met on the way are written up in [windows/README.md](windows/README.md)
 (日本語: [windows/README.ja.md](windows/README.ja.md), ledger: [docs/HOLES.md](docs/HOLES.md)), with scripts to
 reproduce them in `repro/`. Svar is built so that its own work does not cross those boundaries.
@@ -520,7 +594,8 @@ reproduce them in `repro/`. Svar is built so that its own work does not cross th
 ## 11. Fences (tests)
 
 ```
-bash tests/test.sh        # the language, on this machine
+bash tests/test.sh        # the language, on this machine (sources l6-review.sh, expand.sh, hello.sh)
+HP=... bash tests/hello-sudo.sh   # Hello, world with the real sudo and password, by hand (Linux or WSL)
 bash tests/compat.sh      # bash scripts under bash and under svar, compared
 bash tests/l4-io.sh       # places, write, paths
 bash tests/l4-resume.sh   # --again
@@ -541,7 +616,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 ## 12. Ideas it stands on
 
 - **rye-fences**: a fence that never runs is not green; a permission without a reason is a fence taken down; do not write as present what was only true once. In Svar: empty commands are refused, `@idem` and `@pure` need a reason, the reply is written from this run's observations, and the fences themselves are tested by breaking the interpreter.
-- **berylx**: compose first, run second; say what a step may touch; confirm a write by reading it back; after an unknown outcome, reconcile instead of sending again. In Svar: `--plan`, `effect`, `@verify`, `--again`.
+- **berylx**: compose first, run second; say what a step may touch; confirm a write by reading it back; after an unknown outcome, reconcile instead of sending again. In Svar: `--plan`, `effect`, `@verify`, `--again`, and `svar`, which composes a tree of scripts and reads the fixed parts of it before running any.
 
 ## 13. History
 
@@ -557,6 +632,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.8.0 | A superset of bash (chunks, script arguments, files without an actor line). `--in`, `@in`, `write`, `{name.path}`, `--again`, `\|*`, `@serve`, head-and-tail clipping by code point, CR LF only, `SVAR_LANG`. The Python implementation is gone |
 | 0.9.0 | No wave barrier: a line starts when what it waits for has finished. `--brief` / `SVAR_BRIEF`. `literal` for `{name....}` left in bash chunks. Fences for many shells calling at once |
 | 0.10.0 | `--brief` follows two rules: fields that repeat the defaults are left out (also from lines that are not `ok`), and output is hidden only when every line that read it ended `ok`. `out_file` became `out_path`, the whole path |
+| 0.12.0 | `svar` (alias `展開`): statements written by one step run as another Svar, with every check, nested, limited, resumable; fixed scripts read before running. `Hello, world`: a person at a terminal, confirmed by sudo, skips the actor line and the reasons. Commands start one process sooner on Windows (no `env`) |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

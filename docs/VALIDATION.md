@@ -1,81 +1,126 @@
-# Svar 0.11.0 validation
+# Svar 0.12.0 validation
 
-Measured 2026-12-13. Interpreter SHA-256: 34fcb1bff62d43b0b4f76578b8c7d12dea4c441096c1e22374ac6d4f614d6dcb
+Measured 2026-12-14. Interpreter SHA-256: f9b43ea727aa2acdb33b66ba0d051e60038e422c00a87bddc43f9f6884c842e9
 
 Every number below was copied from a run of that interpreter (`bin/svar` of this commit, unchanged between the runs).
-Nothing from the 0.10.0 record is carried over.
+Nothing from the 0.11.0 record is carried over.
 
 ## Functional suites
 
 | Suite | Windows Git Bash 5.3.15 | WSL Bash 5.3.9 |
 |---|---|---|
-| tests/test.sh | 269 passed, 0 failed, 2 skipped | 204 passed, 0 failed, 0 skipped |
+| tests/test.sh | 312 passed, 0 failed, 3 skipped | 248 passed, 0 failed, 0 skipped |
 | tests/compat.sh | 88 passed, 0 failed | 88 passed, 0 failed |
 | tests/l4-io.sh | 41 passed, 0 failed, 2 skipped | 49 passed, 0 failed, 0 skipped |
 | tests/l4-resume.sh | 104 passed, 0 failed | 104 passed, 0 failed |
 | tests/l4-text.sh | 8 passed, 0 failed | 8 passed, 0 failed |
-| tests/nopython.sh | 244 passed, 0 failed, 27 skipped | 198 passed, 0 failed, 6 skipped |
+| tests/nopython.sh | 287 passed, 0 failed, 28 skipped (alone; see below) | 242 passed, 0 failed, 6 skipped |
 | tests/service-cleanup.sh | passed | passed |
 | tests/serve-marks.sh | exit 0 | exit 0 |
 
-All eight suites ran at the same time on each OS, and Git Bash and WSL also at the same time.
-Windows native-parent tests used PowerShell 5.1.26100.9818, Python 3.14.7 and Node v22.23.2. Two native cases are
-skipped because the tested parent's serialization preserves that value. The I/O suite skips its FIFO/symlink cases on
-Windows. The no-Python suite reports all Python-specific skips. tests/l6-review.sh is sourced by tests/test.sh.
+All eight suites ran at the same time on each OS, and Git Bash and WSL also at the same time. In that run the
+Windows tests/nopython.sh had one failure, chain_no_wall, a timing test (three 0.6-second steps in a chain must end
+within 2.6 seconds of a 2-second step); under the load of sixteen suites one 0.6-second step took 1.3 seconds. Run alone
+it passed (287 passed, 0 failed, 28 skipped). The same test failed once in tests/test.sh during an earlier run of all
+suites at once with this release's changes, and passed alone. It is load-sensitive on Windows; it was not changed.
+
+tests/test.sh now sources tests/expand.sh (the `svar` call, 38 checks) and tests/hello.sh (`Hello, world`, 5 checks
+plus one that needs a pseudo-terminal: `script` and sudo are not in Git Bash, so it is skipped on Windows). After the
+suites ran, tests/hello.sh changed in one place (the no-terminal check now starts Svar with `setsid` and reads its
+output from a file, see Mutation checks); it was run again alone: Windows 5 passed, 1 skipped; WSL 6 passed. As root
+in WSL (sudo asks root for no password, so a chant goes through) it passed 6 of 6.
+
+## Hello, world with the real sudo
+
+tests/hello-sudo.sh is run by hand with the password in the environment (`HP=... bash tests/hello-sudo.sh`); it is
+not part of the suites because it needs a person's password. Run in WSL as a user whose sudo asks for a password:
+19 of 19 passed. It checks: the right password runs the script and names the user; `Hello,world`, `hello, World!` and
+`Hello, world.` are the chant and `Hello world` is not; a wrong or empty password runs nothing; sudo's cached
+credentials from the same terminal are not used, and none are left after a chant; a fake `sudo` first in PATH is not
+used; `--as` the same user runs and another name runs nothing; no terminal, or the script on standard input, runs
+nothing; `--plan` asks for no password; an unknown call or an empty command is refused before the password is asked;
+a script written by a step cannot say `Hello, world`; the password is in none of Svar's records (work directories and
+JSON lines). The pseudo-terminal transcripts of that script hold the typed-ahead password as the terminal echoed it
+before sudo turned echo off, so the script removes them when it ends.
+
+Not measured: the Windows path of the chant (Svar asks `wsl.exe -e sudo`). From this machine the harness has no
+terminal to give Git Bash, so only its refusals were run.
 
 ## Mutation checks
 
-Each of the 92 mutations is generated from the same interpreter; the changed file must differ and parse.
-SVAR_FAIL_FAST=1 stops a mutated run at its first failing assertion.
+Each of the 117 mutations is generated from the same interpreter; the changed file must differ and parse.
+SVAR_FAIL_FAST=1 stops a mutated run at its first failing assertion. `SVAR_MUT_TIMEOUT` (new, default 240) sets the
+limit of one mutated run; the suite grew by 44 checks and Windows needed longer under parallel load.
 
 | Platform | Mutations | Detected by failing tests | Expected platform-inapplicable survivors | Unexpected survivors | Inconclusive |
 |---|---:|---:|---:|---:|---:|
-| Windows | 92 | 91 | 1 | 0 | 0 |
-| Linux | 92 | 83 | 9 | 0 | 0 |
+| Windows | 117 | 115 | 2 | 0 | 0 |
+| Linux | 117 | 108 | 9 | 0 | 0 |
 
-The expected exceptions are explicit in tests/mutate.sh: Windows no_link; Linux
-wsl_argv, space_class, no_edge, no_native, no_hop, path_raw, clip_units, arr_copy, wpath_c.
+The expected exceptions are explicit in tests/mutate.sh: Windows no_link and hello_no_sudo (the check that reaches
+sudo needs a pseudo-terminal); Linux wsl_argv, space_class, no_edge, no_native, no_hop, path_raw, clip_units, arr_copy,
+wpath_c.
 
-How the Windows numbers were reached, in order:
+How the numbers were reached, in order:
 
-1. All 92 ran as five `tests/mutate.sh` at once, while WSL ran its own four. 85 were red and 7 stopped at the
-   240-second limit of a mutated run (timeout_no_kill, no_link, brief_all, brief_keep_allow, brief_hide_failed,
-   brief_no_full, brief_state_counts). Those 7 were inconclusive, not red.
-2. The 7 ran again as three groups at once. Six settled (no_link green, as expected; five red). timeout_no_kill
-   survived.
-3. timeout_no_kill removes `-k 1` from `timeout`. The only test that saw it was timeout_unknown, which times a
-   `sleep 5`. On Windows `sleep` stops on TERM, so with or without `-k` that line returned in 1.1 to 1.3 seconds
-   (measured three times each with this interpreter and with 0.10.0, both before and after the mutation). The earlier
-   red on Windows depended on load. A test was added, timeout_kills_term_ignoring_child: a line that ignores TERM
-   (`trap '' TERM; sleep 5`) under `@timeout(1)`. With `-k 1` it returned in 2.3 seconds, without it in 5.2 seconds.
-4. With that test, timeout_no_kill is red on Windows and on Linux. no_link was run again and is green on Windows,
-   as expected; the nine Linux survivors were run again and are still the expected nine.
+1. A first Windows run, six groups at once with the 240-second limit, while WSL ran four: WSL settled all but the
+   expected; Windows had 26 runs stopped by the limit (inconclusive, not red). The interpreter changed after that
+   run (the `Hello, world` chant), so it is not counted.
+2. With this interpreter, Windows ran four groups at once with `SVAR_MUT_TIMEOUT=900` and WSL four groups with 240.
+   Windows: 115 red, 2 green (no_link, hello_no_sudo, both expected), nothing inconclusive, in 59 minutes. WSL: 107 red,
+   9 green (all expected), 1 inconclusive.
+3. WSL: hello_no_tty was stopped by the limit. With the tty check gone, Svar reached sudo, which opened the terminal of
+   the WSL session and waited for a password while holding the test's output pipe. tests/hello.sh now starts that
+   check with `setsid` (no controlling terminal: sudo refuses at once) and `timeout -k 2 20`, and reads the output from
+   a file. Run again alone through tests/mutate.sh: red, in about 5 seconds, which makes 108 red on Linux. On Windows the same mutation is red in
+   about 23 seconds (the 20-second limit; WSL's sudo is asked through `wsl.exe`).
 
-The other 90 mutations were not run again after the test was added. A test that is added can only make more of them
-fail, so their red results stand. The functional suites above already include the added test.
-
-New in 0.11.0:
+New in 0.12.0:
 
 | Mutation | What it breaks |
 |---|---|
-| again_upstream | reuses results below a line with side effects that ran again |
-| again_upstream_wait | starts a read-only line again before the lines above it have finished |
-| again_upstream_skip | counts a skipped line above as having run again |
-| again_upstream_write | counts a `write` that kept the same bytes as having run again |
-| again_stale_rc | ends with 0 although a result was kept as `unknown` |
-| reply_stale_cause | names the stale line without the line above that ran again |
-| reply_noisy | puts a line that exited 0 with stderr and no success condition under "Completed" |
-| serve_probe_silent | leaves `err` empty when a `@serve` was not ready |
+| expand_no_ns | names expanded lines without `line/` |
+| expand_no_voices | drops the voices of expanded lines |
+| expand_no_merge | leaves expanded lines out of the reply |
+| expand_no_check | does not read a fixed `svar` script before running |
+| expand_check_lang | reads it with a language other than the caller's |
+| expand_no_records | ignores that the child left no records (refused, killed) |
+| expand_trust_exit | judges the line by exit code alone, not by the child's failed count |
+| expand_unknown_ok | turns an unconfirmed child line into a failure above |
+| expand_empty_ok | calls an empty expansion `ok` |
+| expand_no_depth / expand_no_max | removes the nesting and size limits |
+| expand_retry_fresh / expand_resume_fresh | runs child lines that were `ok` again on `.again` / `--again` |
+| expand_no_stale / expand_child_stale_off | loses "a line above ran again" on the way to the child |
+| expand_timeout_err | calls a timed-out expansion `err` instead of `unknown` |
+| expand_as_bash | runs a generated script without an actor line as plain Bash |
+| expand_no_reply_out | leaves `{name.out}` of a `svar` line empty |
+| locale_lost | does not give children the caller's locale (now without `env`) |
+| hello_no_tty, hello_no_sudo | accepts the chant without a terminal / without the sudo password |
+| hello_child_ok | lets a generated script say `Hello, world` |
+| hello_reason_always, hello_again_always | drops the reasons / `@idem` for `.again` without the chant |
+| hello_plan_flag | leaves `"human":true` out of the plan |
 
-## Not measured for this interpreter
+Updated for the changed code: no_pure, no_reason, again_upstream, reply_stale_cause.
 
-The reply sizes and the speed seeds (wave, chain). 0.11.0 does not change the scheduler or the `--brief` rules;
-the reply can be longer by the added groups (stale lines, exit 0 with stderr).
+## Speed
+
+Measured on Windows (Git Bash 5.3.15), the 0.11.0 interpreter against this one, each run twice:
+
+| Script | 0.11.0 | 0.12.0 |
+|---|---:|---:|
+| 40 independent `sh("true")` lines | 1.415 s, 1.364 s | 1.083 s, 1.153 s |
+| `\|*` over 30 items | 0.996 s, 0.844 s | 0.812 s, 0.773 s |
+
+The difference is the `env` that started every child: in a shell of Svar's size, `env bash -c :` took 39 ms against
+25 ms for `bash -c :` (100 runs each). Reading Svar's own small files with `$(<file)` cost 0.09 ms each in this
+bash, so they were left as they were.
+
+## Other users of this interpreter
+
+The FIO host adapter tests (fio/tests/test_svarの道具.py) passed 12 of 12 after the bundled copy was replaced, and
+the kikaku desk's check_all.svar ended ok.
 
 ## Reproduce
 
 Run the commands in README section 11. Mutations use tests/mutate.sh; subsets can be selected with SVAR_MUT.
 A test count is not a promise of universal Bash compatibility.
-
-Not run before release: the FIO host adapter tests against this interpreter (their environment pins the bundled
-copy). They are run after the bundled copy is replaced.

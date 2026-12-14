@@ -99,6 +99,31 @@ declare -A WHY=(
   [serve_probe_silent]='@serve が起きなかった時、確かめの最後の結果を err に載せない'
   [again_upstream_write]='--again で、中身が変わらず書き直さなかった write まで走り直したと数える'
   [reply_stale_cause]='前の結果のままの行の返事に、どの行が走り直したせいかを添えない'
+  [expand_no_ns]='展開した子の行の名前に「行の名/」を付けない'
+  [expand_no_voices]='展開した子の行の声を出さない'
+  [expand_no_merge]='展開した子の行を、親の返事に入れない'
+  [expand_no_check]='中身の決まった svar の記術を、走らせる前に読まない'
+  [expand_check_lang]='走らせる前の読みの訳を、呼んだ人の言葉で出さない'
+  [expand_no_records]='子の記録が無い時（断られた・殺された）の訳を見ない'
+  [expand_trust_exit]='子の記録の失敗の数を見ずに、終了コードだけで決める'
+  [expand_unknown_ok]='子の確かめられていない行を、親で失敗と言い換える'
+  [expand_empty_ok]='展開する物が無いのに ok と言う'
+  [expand_no_depth]='svar の入れ子の深さの上限を見ない'
+  [expand_no_max]='svar の記術の行の上限を見ない'
+  [expand_retry_fresh]='やり直しで、前の試しの ok だった子の行も走らせ直す'
+  [expand_resume_fresh]='--again で、前の展開を子へ渡さない（ok だった子の行も走らせ直す）'
+  [expand_no_stale]='--again で、上の行が走り直したことを子へ伝えない'
+  [expand_child_stale_off]='子が、親から伝えられた走り直しを見ない'
+  [expand_timeout_err]='時間切れの展開を unknown でなく失敗にする'
+  [expand_as_bash]='svar の呼び出しの記術を、名乗りが無いからと素の bash で走らせる'
+  [expand_no_reply_out]='子の返事の文を、その行の出力（{名.out}）にしない'
+  [locale_lost]='子へ呼んだ人のロケールを返さない'
+  [hello_no_tty]='Hello, world を、端末が無くても（プログラムからでも）受ける'
+  [hello_no_sudo]='Hello, world で sudo のパスワードを確かめない（sudo の柵が走る Linux でだけ赤になる。Windows では緑が正しい）'
+  [hello_child_ok]='行が書いた記術にも Hello, world を名乗らせる'
+  [hello_reason_always]='Hello, world が無くても、許しの理由を求めない'
+  [hello_again_always]='Hello, world が無くても、.again に @idem を求めない'
+  [hello_plan_flag]='計画に、人間が名乗ったことを出さない'
 )
 swap() { # swap ファイル 元の字 新しい字 — 正規表現を使わずに、最初の一か所を置き換える。当たらなければ 1
   local s; s=$(cat "$1"; printf x); s=${s%x}
@@ -132,9 +157,9 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     block_trim) sed -i 's|if ((n++)); then body+=$'"'"'\\n'"'"'$l; else body=$l; fi|if ((n++)); then body+=$'"'"'\\n'"'"'$t; else body=$t; fi|' "$f" ;;
     no_pipe) sed -i 's|((PIPE\[i\])) \&\& inp=$W/$r.out|((PIPE[i])) \&\& inp=/dev/null|' "$f" ;;
     no_strict) sed -i 's|if ((strict)); then printf|if false; then printf|' "$f" ;;
-    no_reason) sed -i 's|((n >= 10)) \|\| fail2|true \|\| fail2|' "$f" ;;
+    no_reason) swap "$f" '((n >= 10 || HUMAN)) || fail2' 'true || fail2' ;;
     no_empty) sed -i 's|^empty_cmd() {$|empty_cmd() { return 1|' "$f" ;;
-    no_pure) swap "$f" $'      break\n    fi\n    if is_stmt' $'      BTXT=\'\' BTL=0 PURE_ORIG=\'\'\n    fi\n    if is_stmt' ;;
+    no_pure) swap "$f" '      if ((!SUBDEPTH)); then' '      if false; then' ;;
     no_open) swap "$f" '[[ ! $e =~ $RE_OPEN ]]' 'true' ;;
     no_cont) swap "$f" '((${#t} % 2)) && return 1' ':' ;;
     no_barrier) swap "$f" 'FLOOR=$((w + 1)) LASTBARE=$i' 'LASTBARE=$i' ;;
@@ -198,27 +223,52 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     brief_no_full) swap "$f" $'  [[ -n $TRUNC ]] && extra+=",\\"truncated\\":{${TRUNC%,}}"\n  if [[ -f $W/$i.wrote ]]; then wb=' $'  :\n  if [[ -f $W/$i.wrote ]]; then wb=' ;;
     literal_off) swap "$f" '  literal_refs "$i" "$body" "$l0"' '  :' ;;
     literal_any_name) swap "$f" '[[ $nm != _ && -n ${IDX[$nm]+x} ]] && LIT' '[[ $nm != _ ]] && LIT' ;;
-    again_upstream) swap "$f" 'if [[ $ps == ok || $ps == unknown ]] && upstream_ran "$i"; then' 'if false; then' ;;
+    again_upstream) swap "$f" '    if upstream_ran "$i"; then sn=' '    if false; then sn=' ;;
     again_upstream_wait) swap "$f" '  ((AGW[i] && TLOW < i)) && return 1' '  :' ;;
     again_upstream_skip) swap "$f" '[[ -f $W/$k.reused || $(<"$W/$k.state") == skipped ]] && continue' '[[ -f $W/$k.reused ]] && continue' ;;
     again_stale_rc) swap "$f" 'elif ((${#sent[@]} + ${#stale[@]})); then' 'elif ((${#sent[@]})); then' ;;
     reply_noisy) swap "$f" '          elif noisy_ok "$i"; then' '          elif false; then' ;;
     serve_probe_silent) swap "$f" '      serve_probe_note "$i"' '      :' ;;
     again_upstream_write) swap "$f" '[[ -f $W/$k.reused || $(<"$W/$k.state") == skipped ]] && continue' '[[ ( -f $W/$k.reused && ${KIND[k]} != write ) || $(<"$W/$k.state") == skipped ]] && continue' ;;
-    reply_stale_cause) swap "$f" 'msg rt_stale_item "${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG")' 'stale+=("${NAME[i]}")' ;;
+    reply_stale_cause) swap "$f" 'msg rt_stale_item "$NS${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG")' 'stale+=("$NS${NAME[i]}")' ;;
+    expand_no_ns) swap "$f" 'jset o "$o"; jset e "$e"; jset n "$NS${NAME[i]}"; jset a "$ACTOR"' 'jset o "$o"; jset e "$e"; jset n "${NAME[i]}"; jset a "$ACTOR"' ;;
+    expand_no_voices) swap "$f" '  [[ ${KIND[i]} == svar ]] && emit_sub "$i"' '  :' ;;
+    expand_no_merge) swap "$f" '    if [[ ${KIND[i]} == svar && -f $W/$i.x/.groups ]]; then' '    if false; then' ;;
+    expand_no_check) swap "$f" $'    svar_check "$i"\n' $'    :\n' ;;
+    expand_check_lang) swap "$f" '| SVAR_LANG=$display_lang "$BASH" "$SVAR_SELF" --plan' '| "$BASH" "$SVAR_SELF" --plan' ;;
+    expand_no_records) swap "$f" '  if [[ ! -f $P.x/.counts ]]; then' '  if false; then' ;;
+    expand_trust_exit) swap "$f" '  if ((er)); then msg rt_expand_failed' '  if false; then msg rt_expand_failed' ;;
+    expand_unknown_ok) swap "$f" '  elif ((un)); then msg rt_expand_unknown' '  elif false; then msg rt_expand_unknown' ;;
+    expand_empty_ok) swap "$f" 'msg rt_expand_empty; JST=skipped JREASON=$MSG; : >"$P.code"; return; fi' 'msg rt_expand_empty; JST=ok JREASON=$MSG; return; fi' ;;
+    expand_no_depth) swap "$f" '((SUBDEPTH > SVAR_EXPAND_DEPTH)) && fail2_msg' 'false && fail2_msg' ;;
+    expand_no_max) swap "$f" '((SUBDEPTH && N > SVAR_EXPAND_MAX)) && fail2_msg' 'false && fail2_msg' ;;
+    expand_retry_fresh) swap "$f" 'mv -- "$sw" "$old" 2>/dev/null && compgen -G "$old/*.name" >/dev/null && prev=$old' 'mv -- "$sw" "$old" 2>/dev/null' ;;
+    expand_resume_fresh) swap "$f" '[[ -n $j ]] && compgen -G "$AGAIN_FROM/$j.x/*.name" >/dev/null && SUBAGAIN=$AGAIN_FROM/$j.x' ':' ;;
+    expand_no_stale) swap "$f" '[[ -n $SUBSTALE ]] && runner+=(--again-stale "$SUBSTALE")' ':' ;;
+    expand_child_stale_off) swap "$f" 'elif [[ -n $AGAIN_STALE ]]; then sn=$AGAIN_STALE; fi' 'fi' ;;
+    expand_timeout_err) swap "$f" $'  if [[ ( $rc == 124 || $rc == 137 ) && -n ${TMO[i]} ]]; then msg rt_timeout; JST=unknown JREASON=$MSG; return; fi\n  if [[ ! -f $P.x/.counts ]]' $'  if [[ ! -f $P.x/.counts ]]' ;;
+    expand_as_bash) swap "$f" '      if ((!SUBDEPTH)); then' '      if true; then' ;;
+    expand_no_reply_out) swap "$f" $'if [[ -n $rp ]]; then printf \'%s\\n\' "$rp" >"$P.out"; else : >"$P.out"; fi' ': >"$P.out"' ;;
+    hello_no_tty) swap "$f" '  [[ -t 0 ]] || fail2_msg "$HELLO_LNO" parse_hello_tty' '  :' ;;
+    hello_no_sudo) swap "$f" '    "$su" -k -p "$p" true || fail2_msg' '    true || fail2_msg' ;;
+    hello_child_ok) swap "$f" '        ((SUBDEPTH)) && fail2_msg "$LNO" parse_hello_child' '        :' ;;
+    hello_reason_always) swap "$f" '  if ((HUMAN)) && [[ ${LINE:POS:1} != '"'('"' ]]; then msg rt_human_reason' '  if true && [[ ${LINE:POS:1} != '"'('"' ]]; then msg rt_human_reason' ;;
+    hello_again_always) swap "$f" '((IDEM[i] || HUMAN)) || fail2_msg' 'true || fail2_msg' ;;
+    hello_plan_flag) swap "$f" "((HUMAN)) && hj='\"human\":true,'" ':' ;;
+    locale_lost) swap_all "$f" 'if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi' ':' ;;
     *) echo "知らない壊し方: $1"; return 1 ;;
   esac || { echo "壊せなかった（置き換えが当たらない）: $1"; return 1; }
   cmp -s "$HERE/bin/svar" "$f" && { echo "壊せなかった（置き換えが当たらない）: $1"; return 1; }
   bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
   return 0
 }
-ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause'
+ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag'
 red=0 green=0 miss=0 MISSED=() GREEN=()
 for k in ${SVAR_MUT:-$ALL}; do
   mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }
   log=$M/$k.log
   suite=$HERE/tests/test.sh; [[ $k == serve_orphan ]] && suite=$HERE/tests/service-cleanup.sh
-  SVAR_FAIL_FAST=1 SVAR=$M/$k timeout 240 bash "$suite" >"$log" 2>&1; rc=$?
+  SVAR_FAIL_FAST=1 SVAR=$M/$k timeout "${SVAR_MUT_TIMEOUT:-240}" bash "$suite" >"$log" 2>&1; rc=$?
   if ((rc == 1)) && grep -q '^落ちた:' "$log"; then
     ((red++)); printf '赤 %s\n' "$k"
   elif ((rc == 0)); then
@@ -232,7 +282,7 @@ printf '\n壊した %s 通りのうち 赤 %s / 緑 %s / 壊せなかった %s�
 unexpected=0
 for k in "${GREEN[@]}"; do
   case "${OSTYPE:-}:$k" in
-    msys*:no_link|cygwin*:no_link) ;;
+    msys*:no_link|cygwin*:no_link|msys*:hello_no_sudo|cygwin*:hello_no_sudo) ;;
     linux*:wsl_argv|linux*:space_class|linux*:no_edge|linux*:no_native|linux*:no_hop|linux*:path_raw|linux*:clip_units|linux*:arr_copy|linux*:wpath_c) ;;
     *) printf 'UNEXPECTED SURVIVOR %s\n' "$k"; unexpected=1 ;;
   esac

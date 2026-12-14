@@ -32,6 +32,7 @@ LC_ALL=C awk '
     }
     gsub(/read\|読む[)|]/, "", code)
     gsub(/say\|声[)|]/, "", code)
+    gsub(/svar\|展開[)|]/, "", code)
     gsub(/write\|書く[)\047]/, "", code)
     if (code ~ /[^\t -~]/) { print "Uncatalogued text at line " NR ": " code; bad=1 }
   }

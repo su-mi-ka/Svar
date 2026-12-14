@@ -23,10 +23,13 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.11.0
+SVAR_VERSION=0.12.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
-if [[ -v LC_ALL ]]; then CHILD_LC=(env "LC_ALL=$LC_ALL"); else CHILD_LC=(env -u LC_ALL); fi
+# 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
+# The caller's locale is restored inside the child's subshell, right before exec. Going through env(1) cost one
+# more process per command on Windows (about 14 ms each, measured 2026-12-14).
+if [[ -v LC_ALL ]]; then CALLER_LC_SET=1 CALLER_LC=$LC_ALL; else CALLER_LC_SET=0 CALLER_LC=''; fi
 caller_messages=${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}
 export LC_ALL=C
 SVAR_PAR=${SVAR_PAR:-16}
@@ -36,9 +39,21 @@ SVAR_EACH_MAX=${SVAR_EACH_MAX:-256}
 SVAR_IN=${SVAR_IN:-}
 SVAR_SERVE_WAIT=${SVAR_SERVE_WAIT:-30}
 SVAR_BRIEF=${SVAR_BRIEF:-0}
+SVAR_EXPAND_DEPTH=${SVAR_EXPAND_DEPTH:-8}   # svar の呼び出しの入れ子の上限 / deepest nesting of svar calls
+SVAR_EXPAND_MAX=${SVAR_EXPAND_MAX:-256}     # 一つの svar の記術の行の上限 / most lines one svar script may have
 if type -P iconv >/dev/null; then HAVE_ICONV=1; else HAVE_ICONV=0; fi
 AGAIN_FROM='' ONE_NORM='' AST='' AREASON='' EST='' EREASON='' JST='' JREASON=''
 case ${OSTYPE:-} in msys*|cygwin*) ONWIN=1 ;; *) ONWIN=0 ;; esac
+# 展開（svar の呼び出し）: 入れ子の深さ・子の作業の置き場・名前の頭・前の走りの置き場・上で走り直した行
+# Expansion (the svar call): nesting depth, the child's work directory, the name prefix, the earlier run, the line above that ran again
+SUBDEPTH=0 SUB_W='' NS='' AGAIN_STALE='' SUBAGAIN='' SUBSTALE='' XATT=0
+# 人間の詠唱（Hello, world）: 端末の前の人が sudo のパスワードで名乗った記術か・その行・それまでに渡された名乗り
+# A person's chant (Hello, world): set when a person at a terminal opened the script with it; its line; any actor given before
+HUMAN=0 HELLO_LNO=0 ACTOR_GIVEN=''
+# 自分の道。svar の呼び出しは、同じ bash で同じ svar をもう一つ起こす / this file, started again by the svar call
+SVAR_SELF=${BASH_SOURCE[0]}
+[[ $SVAR_SELF == /* || $SVAR_SELF =~ ^[A-Za-z]:[\\/] ]] || SVAR_SELF=$PWD/$SVAR_SELF
+RE_SUBNOTE=$'^([0-9]+)\t(.*)$'
 
 # BEGIN MESSAGE CATALOG
 declare -A MSG_EN=(
@@ -69,7 +84,15 @@ declare -A MSG_EN=(
   [parse_serve_check_kind]='Use a read-only readiness check inside @serve (sh, wsl, py, node or read).'
   [parse_serve_pipe]='@serve cannot be combined with | or |*.'
   [parse_serve_empty_check]='The @serve readiness check is empty.'
-  [parse_pipe_call]='A pipe can feed sh, wsl, py, node or write.'
+  [parse_pipe_call]='A pipe can feed sh, wsl, py, node, write or svar.'
+  [parse_svar_source]='Give svar exactly one script: a <<DELIMITER block, a quoted string, or a pipe from a preceding statement (receiver | svar()).'
+  [parse_svar_empty]='The svar script contains only blank lines or comments. Expected statements to expand.'
+  [parse_svar_invalid]='The svar script on this line would be refused before running (its line %s): %s'
+  [parse_verify_svar]='@verify cannot use svar. Check the result with sh, wsl, py, node or read.'
+  [parse_hello_tty]='Hello, world is for a person at a terminal, and standard input is not a terminal. Nothing ran. A program names itself with As NAME, plz.'
+  [parse_hello_nosudo]='Hello, world needs sudo to check the password, and none was found (on Windows, Svar asks the sudo of WSL). Nothing ran.'
+  [parse_hello_denied]='The sudo password for Hello, world was not confirmed. Nothing ran.'
+  [parse_hello_child]='A script written by a step cannot say Hello, world. Only a person at a terminal can.'
   [parse_strict_call]='@strict supports only sh and wsl.'
   [parse_empty_command]='The command contains only blank lines or comments. Expected a command to run.'
   [parse_verify_say]='@verify cannot use say because it always succeeds without checking the result.'
@@ -152,12 +175,21 @@ declare -A MSG_EN=(
   [rt_reply_literal]='Passed to Bash unchanged (Svar does not substitute inside Bash blocks): %s'
   [rt_literal_item]='%s (line %s)'
   [rt_line_lost]='the step ended without recording a result'
+  [rt_hello_prompt]='svar Hello, world - sudo password: '
+  [rt_human_reason]='(no reason given: a person said Hello, world)'
+  [rt_expand_depth]='svar calls are nested more than %s levels deep (SVAR_EXPAND_DEPTH). Nothing in this script ran.'
+  [rt_expand_max]='the svar script has %s lines, more than SVAR_EXPAND_MAX (%s). Nothing in it ran.'
+  [rt_expand_empty]='the svar script is empty (only blank lines or comments). Nothing ran.'
+  [rt_expand_refused]='the svar script was refused before any of it ran (its line %s): %s'
+  [rt_expand_failed]='of %s expanded lines, %s failed'
+  [rt_expand_unknown]='of %s expanded lines, %s are unconfirmed'
+  [rt_expand_lost]='the expansion ended without a reply (exit code %s)'
   [rt_brief_value]='Unsupported SVAR_BRIEF "%s". Use 0 or 1.'
   [rt_command]='command'
   [rt_refused]='Command not run because the input failed validation: %s'
   [bad_language]='Unsupported SVAR_LANG "%s". Use en or ja.'
   [catalog_error]='svar: missing or invalid message %s [%s]'
-  [help]='svar 0.11.0 — run Bash scripts and named steps
+  [help]='svar 0.12.0 — run Bash scripts and named steps
 Usage: svar [--as NAME] [--in DIR] [--again WORK] [--plan] [--brief] FILE [ARG ...]
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -c COMMAND
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -s < COMMAND_FILE
@@ -165,15 +197,18 @@ Usage: svar [--as NAME] [--in DIR] [--again WORK] [--plan] [--brief] FILE [ARG .
 
 A mixed script starts with: As NAME, plz.
 Without that declaration the script runs as one Bash block. Supply --as or SVAR_AS.
+A person at a terminal may start with Hello, world instead: sudo checks the
+password, and the actor line, reasons and @idem for .again are not required.
 Adjacent Bash lines share a shell. A named step starts a new block boundary.
 Script arguments are available to Bash blocks, sh and wsl.
   name = call("argument")
   name = receiver.sh("command")       # . and ?. select a receiver
   name = receiver | sh("command")     # | and ?| pipe its output
   name = receiver |* sh("command")    # |* and ?|* run once per nonempty line
+  name = receiver | svar()            # run the statements another step wrote
 The ? forms require a successful receiver. Use {name.out} for text or
 {name.path} for the file containing the full output.
-Calls: sh, wsl, py, node, read, say, write.
+Calls: sh, wsl, py, node, read, say, write, svar.
 Annotations: @idem, @pure, @strict, @timeout, @expect, @reject, @verify,
              @in and @serve. Use .again(N) on an @idem step to retry it.
 --in sets the working directory. --again resumes from a previous work directory.
@@ -184,7 +219,8 @@ read by later steps that all ended ok is replaced by its path.
 Exit codes: 0 success, 1 failed step, 3 unconfirmed result, 2 invalid script
 or arguments, 4 argument integrity check or internal message catalog failure.
 Environment: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX SVAR_BRIEF
-             SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE'
+             SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE
+             SVAR_EXPAND_DEPTH SVAR_EXPAND_MAX'
 )
 declare -A MSG_JA=(
   [parse_expected_token]='「%s」が要る所に「%s」がある'
@@ -214,7 +250,15 @@ declare -A MSG_JA=(
   [parse_serve_check_kind]='@serve の中は、起きたかを確かめる読むだけの呼び出し（sh・wsl・py・node・read）'
   [parse_serve_pipe]='@serve は | や |* と一緒に使えない'
   [parse_serve_empty_check]='@serve の確かめに中身が無い（いつも通る確かめは、何も確かめていない）'
-  [parse_pipe_call]='パイプ（|）で受け取れるのは sh・wsl・py・node だけ'
+  [parse_pipe_call]='パイプ（|）で受け取れるのは sh・wsl・py・node・write・svar だけ'
+  [parse_svar_source]='svar には記術が一つ要る（<<区切り の塊・"文字"・受け手 | svar() のどれか一つ）'
+  [parse_svar_empty]='svar の記術に中身が無い（空の行と注釈だけ）。展開して走る物が無い'
+  [parse_svar_invalid]='この行の svar の記術は、走らせる前に断られる（その %s 行目）: %s'
+  [parse_verify_svar]='@verify に svar は使えない（確かめは sh・wsl・py・node・read で）'
+  [parse_hello_tty]='「Hello, world」は端末の前の人間の名乗り。標準入力が端末ではないので、一行も走らせない（プログラムは As 名前, plz. で名乗る）'
+  [parse_hello_nosudo]='「Hello, world」は sudo でパスワードを確かめる。sudo が見つからない（Windows では WSL の sudo に訊く）。一行も走らせない'
+  [parse_hello_denied]='「Hello, world」の sudo のパスワードが確かめられなかった。一行も走らせない'
+  [parse_hello_child]='行が書いた記術は「Hello, world」と名乗れない（名乗れるのは端末の前の人間だけ）'
   [parse_strict_call]='@strict は sh・wsl だけ'
   [parse_empty_command]='中身の無い命令（空の行と注釈だけ）。走っても何も確かめないので、ok と言わせない'
   [parse_verify_say]='@verify に say は使えない（いつも通る読み戻しは、何も確かめていない）'
@@ -297,12 +341,21 @@ declare -A MSG_JA=(
   [rt_reply_literal]='bash の塊の中なので、埋めずにそのまま bash へ渡した（svar は bash の塊の中を埋めない）: %s'
   [rt_literal_item]='%s（%s 行目）'
   [rt_line_lost]='行が結果を残さずに終わった'
+  [rt_hello_prompt]='svar Hello, world — sudo のパスワード: '
+  [rt_human_reason]='（理由なし: 人間が Hello, world と名乗った）'
+  [rt_expand_depth]='svar の呼び出しが %s 段より深い（SVAR_EXPAND_DEPTH）。この記術は一行も走らせていない'
+  [rt_expand_max]='svar の記術が %s 行で、上限 %s 行（SVAR_EXPAND_MAX）を超える。一行も走らせていない'
+  [rt_expand_empty]='svar の記術が空（空の行と注釈だけ）。何も走らせていない'
+  [rt_expand_refused]='svar の記術が、走らせる前に断られた（その %s 行目）: %s'
+  [rt_expand_failed]='展開した %s 行のうち %s 行が失敗'
+  [rt_expand_unknown]='展開した %s 行のうち %s 行が確かめられていない'
+  [rt_expand_lost]='展開した走りが、返事を残さずに終わった（終了コード %s）'
   [rt_brief_value]='SVAR_BRIEF「%s」は使えない。0 か 1 を指定してください。'
   [rt_command]='命令'
   [rt_refused]='受け取りが壊れていたので走らせなかった: %s'
   [bad_language]='SVAR_LANG「%s」は使えない。en か ja を指定してください。'
   [catalog_error]='svar: メッセージ %s [%s] が無いか、書式が違います'
-  [help]='svar 0.11.0 — Bash の台本と名前つきの行を走らせる
+  [help]='svar 0.12.0 — Bash の台本と名前つきの行を走らせる
 使い方: svar [--as 名前] [--in 道] [--again 置き場] [--plan] [--brief] 記術 [引数…]
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -c 命令
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -s < 命令ファイル
@@ -310,14 +363,17 @@ declare -A MSG_JA=(
 
 混ぜた記術の最初の文は As 名前, plz. です。
 この名乗りの行がなければ素の bash を一つの塊で走らせます。--as か SVAR_AS で名乗ります。
+端末の前の人間は代わりに Hello, world で始められます。sudo がパスワードを確かめ、
+名乗りの行・許しの理由・.again の @idem が要らなくなります。
 連続する bash の行は同じ殻で動き、名前つきの行で塊が分かれます。
 記術の後ろの引数は bash の塊、sh、wsl に渡ります。
   名 = 呼び出し("文字")
   名 = 受け手.sh("命令")       . と ?. で受け手を選ぶ
   名 = 受け手 | sh("命令")     | と ?| で出力を標準入力へ
   名 = 受け手 |* sh("命令")    |* と ?|* で空でない行ごとに実行
+  名 = 受け手 | svar()         ほかの行が書いた記術を、そのまま展開して走らせる
 ? の付く形は受け手の成功が条件です。{名.out} は文字、{名.path} は全文のファイルの道です。
-呼び出し: sh wsl py node read say write
+呼び出し: sh wsl py node read say write svar
 印: @idem @pure @strict @timeout @expect @reject @verify @in @serve
 @idem の行では .again(回数) で再試行できます。
 --in は作業の場所、--again は前の走りの置き場、--plan は計画の表示です。
@@ -326,7 +382,8 @@ actor・effect・wave・started・ended・allow だけです。読んだ後ろ�
 記術の道を - にすると標準入力から読みます。
 終了: 0 成功、1 行の失敗、3 未確認、2 記術・引数の誤り、4 受け取り・内部の訳表の異常。
 環境変数: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX SVAR_BRIEF
-          SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE'
+          SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE
+          SVAR_EXPAND_DEPTH SVAR_EXPAND_MAX'
 )
 # END MESSAGE CATALOG
 
@@ -394,6 +451,9 @@ jset() {
 }
 fail2() { # 記術が読めない。一行も走らせずに止まる
   local m; jset m "$2"
+  # svar の呼び出しの子なら、親が読めるように「行番号<TAB>訳」を標準エラーにも出す
+  # A child started by a svar call also prints "line<TAB>reason" on stderr for its parent
+  ((SUBDEPTH)) && printf '%s\t%s\n' "$1" "$2" >&2
   printf '{"state":"err","line":%s,"note":%s}\n' "$1" "$m"
   exit 2
 }
@@ -450,16 +510,19 @@ parse_call() {
   local nm; read_ident nm; skip_ws
   case $nm in
     sh) C_KIND=sh ;; read|読む) C_KIND=read ;; say|声) C_KIND=say ;; wsl|linux) C_KIND=wsl ;;
-    py|python) C_KIND=py ;; node|js) C_KIND=node ;; write|書く) C_KIND=write ;;
+    py|python) C_KIND=py ;; node|js) C_KIND=node ;; write|書く) C_KIND=write ;; svar|展開) C_KIND=svar ;;
     *) fail2_msg "$LNO" parse_unknown_call "$nm" ;;
   esac
-  C_VERB=0 C_BODY='' C_HASBODY=0 C_BLINES=0
+  C_VERB=0 C_BODY='' C_HASBODY=0 C_BLINES=0 C_EMPTY=0
   if [[ $C_KIND == write ]]; then
     # write("道") <<区切り — 道は文字、書く中身は塊（塊が無ければ、受け手 | write("道") で受け手の出力を書く）
     want '('; read_str C_ARG; want ')'
     if [[ ${LINE:POS:2} == '<<' ]]; then read_heredoc; C_BODY=$C_BLOCK C_HASBODY=1; fi
   elif [[ ${LINE:POS:2} == '<<' ]]; then
     read_heredoc; C_ARG=$C_BLOCK
+  elif [[ $C_KIND == svar && ${LINE:POS:2} == '()' ]]; then
+    # 受け手 | svar() — 記術は受け手の出力から受け取る / the script comes from the receiver's output
+    ((POS += 2)); skip_ws; C_ARG='' C_EMPTY=1
   else
     want '('; read_str C_ARG; want ')'
   fi
@@ -489,11 +552,14 @@ read_block() {
 }
 # read_reason 印 — 許しの印（@idem・@pure）には理由が要る。理由の無い許しは、外した柵と同じ（rye-fences）
 read_reason() {
+  # 人間の詠唱の記術では、理由を求めない（AI に理由を訊く柵。人間は自分の許しを自分に説明しなくてよい）
+  # In a script a person opened with Hello, world, no reason is asked (the fence asks a program why)
+  if ((HUMAN)) && [[ ${LINE:POS:1} != '(' ]]; then msg rt_human_reason; C_WHY=$MSG; return 0; fi
   [[ ${LINE:POS:1} == '(' ]] || fail2_msg "$LNO" parse_reason_required "$1" "$1"
   want '('; read_str C_WHY; want ')'
   local LC_ALL=C.UTF-8 n
   n=${#C_WHY}
-  ((n >= 10)) || fail2_msg "$LNO" parse_reason_short "$1" "${n}"
+  ((n >= 10 || HUMAN)) || fail2_msg "$LNO" parse_reason_short "$1" "${n}"
 }
 # empty_cmd 種類 中身 — 空の行と注釈（sh・wsl・py は #、node は //）だけなら 0
 empty_cmd() {
@@ -519,9 +585,11 @@ NAME=() KIND=() ARG=() RECV=() COND=() AGAIN=() IDEM=() PURE=() TMO=() EXPR=() R
 ARAW=() VRAW=() PIPE=() STRICT=()   # 一字も変えない塊か（本体・@verify）・受け手の出力を標準入力へ渡すか・@strict
 LIT=() DREAD=() READERS=()           # bash の塊に書かれた、埋まらない {名.欄}（行番号と字）・その行が出力を読む行・その行の出力を読む行
 IDEMWHY=() PUREWHY=()                # 許しの印（@idem・@pure）の理由（rye-fences: 理由の無い許しは、外した柵と同じ）
+SUBPLAN=()                           # 中身の決まった svar の記術を、子の --plan で読んだ計画 / the child's plan of a fixed svar script
 IN=() BODY=() BRAW=() BLINES=() HASBODY=() EACH=() ISBASH=() BARR=() SVK=() SVA=() SVR=()   # 場所（@in）・write の中身（塊・一字も変えないか・行数・在るか）・一行ごと（|*）
 RE_INTERP="\\{([^${SP}{}.]+)\\.(out|err|state|code|path)\\}"
 RE_ACTOR="^As[${SP}]+(.+),[${SP}]*plz\\.?\$"
+RE_HELLO="^[Hh]ello,[${SP}]*[Ww]orld[.!]?\$"
 
 # literal_refs 行 字 最初の行番号 — 名乗りのある記術の bash の塊に書かれた {名.欄} のうち、上で付いた名前の物を控える。
 # 塊の中身は一字も変えずに bash へ渡すので、{名.out} は埋まらない。書いた人が走らせる前に知るように、計画と声と返事に出す
@@ -559,7 +627,7 @@ parse_stmt() {
   local i=$N
   NAME[i]='' KIND[i]='' ARG[i]='' RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$LNO
   ARAW[i]=0 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]=''
-  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]=''
+  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]='' SUBPLAN[i]=''
   local m c
   while [[ ${LINE:POS:1} == '@' ]]; do
     ((POS++)); read_ident m; skip_ws
@@ -614,9 +682,19 @@ parse_stmt() {
   if ((EACH[i])) && [[ $C_KIND != sh && $C_KIND != wsl && $C_KIND != py && $C_KIND != node ]]; then
     fail2_msg "$LNO" parse_each_call
   fi
+  if [[ $C_KIND == svar ]]; then
+    # svar には記術が一つだけ: 塊・文字・パイプのどれか。中身の無い記術は、展開しても何も確かめない
+    # Exactly one script for svar: a block, a string or a pipe. An empty script would check nothing
+    if ((PIPE[i])); then
+      ((C_EMPTY)) || fail2_msg "$LNO" parse_svar_source
+    else
+      ((C_EMPTY)) && fail2_msg "$LNO" parse_svar_source
+      empty_cmd sh "${ARG[i]}" && fail2_msg "$LNO" parse_svar_empty
+    fi
+  fi
   if [[ -n ${SVK[i]} ]]; then
     [[ $C_KIND == sh || $C_KIND == wsl || $C_KIND == py || $C_KIND == node ]] || fail2_msg "$LNO" parse_serve_call
-    [[ ${SVK[i]} == say || ${SVK[i]} == write ]] && fail2_msg "$LNO" parse_serve_check_kind
+    [[ ${SVK[i]} == say || ${SVK[i]} == write || ${SVK[i]} == svar ]] && fail2_msg "$LNO" parse_serve_check_kind
     ((EACH[i] || PIPE[i])) && fail2_msg "$LNO" parse_serve_pipe
     if [[ ${SVK[i]} != read ]] && empty_cmd "${SVK[i]}" "${SVA[i]}"; then
       fail2_msg "$LNO" parse_serve_empty_check
@@ -625,12 +703,13 @@ parse_stmt() {
   if ((PIPE[i])) && [[ $C_KIND == say || $C_KIND == read ]]; then fail2_msg "$LNO" parse_pipe_call; fi
   if ((STRICT[i])) && [[ $C_KIND != sh && $C_KIND != wsl ]]; then fail2_msg "$LNO" parse_strict_call; fi
   # rye-fences: 一度も走らない柵を緑にしない。空の行と注釈だけの命令は、走っても何も確かめない
-  if [[ $C_KIND != say && $C_KIND != read && $C_KIND != write ]] && empty_cmd "$C_KIND" "${ARG[i]}"; then
+  if [[ $C_KIND != say && $C_KIND != read && $C_KIND != write && $C_KIND != svar ]] && empty_cmd "$C_KIND" "${ARG[i]}"; then
     fail2_msg "$LNO" parse_empty_command
   fi
   if [[ -n ${VKIND[i]} ]]; then
     [[ ${VKIND[i]} == say ]] && fail2_msg "$LNO" parse_verify_say
     [[ ${VKIND[i]} == write ]] && fail2_msg "$LNO" parse_verify_write
+    [[ ${VKIND[i]} == svar ]] && fail2_msg "$LNO" parse_verify_svar
     if [[ ${VKIND[i]} != read ]] && empty_cmd "${VKIND[i]}" "${VARG[i]}"; then
       fail2_msg "$LNO" parse_verify_empty
     fi
@@ -639,7 +718,7 @@ parse_stmt() {
     ((POS += 7)); skip_ws
     [[ ${LINE:POS} =~ ^([0-9]+) ]] || fail2_msg "$LNO" parse_again_count
     AGAIN[i]=${BASH_REMATCH[1]}; ((POS += ${#BASH_REMATCH[1]})); skip_ws; want ')'
-    ((IDEM[i])) || fail2_msg "$LNO" parse_again_idem
+    ((IDEM[i] || HUMAN)) || fail2_msg "$LNO" parse_again_idem
     [[ -z ${SVK[i]} ]] || fail2_msg "$LNO" parse_again_serve
   fi
   skip_ws
@@ -686,8 +765,29 @@ parse_stmt() {
   done
   DEPS[i]="${deps[*]}" DREAD[i]="${reads[*]}"
   for d in "${deps[@]}"; do ((WAVE[d] + 1 > w)) && w=$((WAVE[d] + 1)); done
+  # 中身の決まった svar の記術（{名.欄} を埋めない記術）は、走らせる前に子の --plan で入れ子まで読む。
+  # 読めない記術が一つでもあれば、親も一行も走らせない。パイプで受け取る記術は、走る時に子が読む
+  # A fixed svar script (nothing to fill in) is read now by a child --plan, nested scripts included. If any of it
+  # would be refused, the parent runs nothing. A script that arrives through a pipe is read by the child at run time
+  if [[ $C_KIND == svar ]] && ((!PIPE[i])) && { ((ARAW[i])) || [[ ! ${ARG[i]} =~ $RE_INTERP ]]; }; then
+    svar_check "$i"
+  fi
   WAVE[i]=$w NAME[i]=$nm IDX[$nm]=$i
   ((N++))
+}
+# svar_check 行 — 子の svar に --plan で読ませる。断られたら、その訳（子の行番号と文）を添えて親も止まる
+# svar_check LINE — let a child Svar read the script with --plan; if it refuses, stop here with its line and reason
+svar_check() {
+  local i=$1 res rc l cl='' cn='' plan=''
+  res=$(printf '%s\n' "${ARG[i]}" | SVAR_LANG=$display_lang "$BASH" "$SVAR_SELF" --plan --sub "$((SUBDEPTH + 1))" '' '' --as "$ACTOR" - 2>&1)
+  rc=$?
+  while IFS= read -r l; do
+    [[ $l == '{"plan":'* ]] && plan=$l
+    [[ -z $cn && $l =~ $RE_SUBNOTE ]] && cl=${BASH_REMATCH[1]} cn=${BASH_REMATCH[2]}
+  done <<<"$res"
+  if ((rc == 0)) && [[ -n $plan ]]; then SUBPLAN[i]=$plan; return 0; fi
+  [[ -n $cn ]] || cn=$res
+  fail2_msg "$LNO" parse_svar_invalid "${cl:-0}" "$cn"
 }
 
 # ---------- 素の bash（svar は bash の上位互換。svar の文でない行は、一字も変えずに bash へ渡す） ----------
@@ -696,7 +796,7 @@ parse_stmt() {
 #   (b) 名 = 何か(   (c) 名 = 受け手 演算子 何か(   (d) (b)(c) の ( の代わりに << は、知っている呼び出しの時だけ
 #   (a) @＋英小文字で始まり、後ろに (b)〜(d) の形がある行（印つきの文）
 # どれも = の前後に空白が要る（name=value は bash の代入）。この形の行は、bash としては構文エラーか、まず書かない行
-CALLS='sh|wsl|linux|py|python|node|js|read|読む|say|声|write|書く'
+CALLS='sh|wsl|linux|py|python|node|js|svar|展開|read|読む|say|声|write|書く'
 ID="[^${SP}().?=,\"@{}<>|]+"
 OPS='\?\|\*|\?\||\|\*|\||\?\.|\.'
 B1="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*\\("
@@ -757,21 +857,34 @@ load() {
       if ((LNO == 1)) && [[ $LINE == '#!'* ]]; then SHEBANG=${LINE#'#!'}; continue; fi
       [[ $LINE == '#'* ]] && continue
       started=1
+      if [[ $LINE =~ $RE_HELLO ]]; then
+        # 行が書いた記術は人間を名乗れない / a script that a step wrote cannot claim to be a person
+        ((SUBDEPTH)) && fail2_msg "$LNO" parse_hello_child
+        # 人間の詠唱。名乗りの代わり。名前は走らせる前に sudo が確かめた人になる（human_check）
+        # A person's chant, in place of the actor line. The actor becomes the person sudo confirms (human_check)
+        HUMAN=1 HELLO_LNO=$LNO ACTOR_GIVEN=$ACTOR
+        ACTOR=$(id -un 2>/dev/null) || ACTOR=human
+        continue
+      fi
       if [[ $LINE =~ $RE_ACTOR ]]; then
         [[ -z $ACTOR || $ACTOR == "${BASH_REMATCH[1]}" ]] || fail2_msg "$LNO" parse_actor_conflict "$ACTOR" "${BASH_REMATCH[1]}"
         ACTOR=${BASH_REMATCH[1]}; continue
       fi
       [[ -n $ACTOR ]] || fail2_msg "$LNO" parse_no_actor
-      # 名乗りの行が無いファイルは、丸ごと素の bash。svar の文を探さず、ここから終わりまでを一字も変えずに一つの塊にする
-      local k; BTXT=$raw BTL=$LNO
-      for ((k = SRCI; k < ${#SRC[@]}; k++)); do BTXT+=$'\n'${SRC[k]}; done
-      # 元のファイルが、いま読んだ字と一字も違わない（CRLF を直していない）なら、写しではなく元の道で走らせる。
-      # $0 と BASH_SOURCE が台本自身を指すので、台本の隣の物を読む bash の台本がそのまま通る
-      if [[ $1 != - && -f $1 ]] && ((!crlf)); then
-        PURE_ORIG=$1
-        [[ -n $SVAR_IN && $PURE_ORIG != /* && ! $PURE_ORIG =~ ^[A-Za-z]:[\\/] ]] && PURE_ORIG=$PWD/$PURE_ORIG
+      if ((!SUBDEPTH)); then
+        # 名乗りの行が無いファイルは、丸ごと素の bash。svar の文を探さず、ここから終わりまでを一字も変えずに一つの塊にする
+        local k; BTXT=$raw BTL=$LNO
+        for ((k = SRCI; k < ${#SRC[@]}; k++)); do BTXT+=$'\n'${SRC[k]}; done
+        # 元のファイルが、いま読んだ字と一字も違わない（CRLF を直していない）なら、写しではなく元の道で走らせる。
+        # $0 と BASH_SOURCE が台本自身を指すので、台本の隣の物を読む bash の台本がそのまま通る
+        if [[ $1 != - && -f $1 ]] && ((!crlf)); then
+          PURE_ORIG=$1
+          [[ -n $SVAR_IN && $PURE_ORIG != /* && ! $PURE_ORIG =~ ^[A-Za-z]:[\\/] ]] && PURE_ORIG=$PWD/$PURE_ORIG
+        fi
+        break
       fi
-      break
+      # svar の呼び出しが渡した記術は、名乗りの行が無くても svar の文として読む（名乗りは親から受け取る）
+      # A script handed over by a svar call is read as Svar even without an actor line; the actor comes from the parent
     fi
     if is_stmt "$LINE" && bare_complete; then
       flush_bare; POS=0; parse_stmt
@@ -872,6 +985,38 @@ run_call() {
         printf '{"bytes":%s,"sha256":"%s"}' "$((n))" "$a" >"$P.wrote"
         printf '%s\n' "$arg"
       ) >"$P.out" 2>"$P.err"; rc=$? ;;
+    svar)
+      # 行が書いた記術（塊・文字・受け手の出力）を、もう一つの svar で走らせる。シェルからシェルを次々に展開する。
+      # 記術はファイルで渡し、引数にしない。子の行の声は「この行の名/」を頭に付けて、親の声に並ぶ
+      # Run the script (a block, a string or the receiver's output) in another Svar: shells expanded from shells.
+      # The script travels in a file, never as an argument. The child's voices join the parent's, named "line/child".
+      local src=$inp sw=$P.x prev=$SUBAGAIN old text
+      if [[ $inp == /dev/null ]]; then src=$P.svar; printf '%s\n' "$arg" >"$src"; fi
+      : >"$P.sub"; rm -f -- "$P.empty"
+      text=$(<"$src")
+      if empty_cmd sh "$text"; then
+        # 展開する物が無い。何も走らせていないので ok と言わない / nothing to expand: not called ok
+        printf 1 >"$P.empty"; : >"$P.out"; printf '%s' 0 >"$P.code"; return
+      fi
+      # やり直し（.again）では、前の試しの置き場を子の --again に渡す（ok だった子の行は走らせ直さない）
+      # A retry hands the previous attempt to the child's --again, so child lines that were ok do not run twice
+      if [[ -d $sw ]]; then
+        old=$sw.$((++XATT))
+        mv -- "$sw" "$old" 2>/dev/null && compgen -G "$old/*.name" >/dev/null && prev=$old
+      fi
+      local runner=("$BASH" "$SVAR_SELF" --sub "$((SUBDEPTH + 1))" "$sw" "$NS$nm/" --as "$ACTOR")
+      [[ -n $dir ]] && runner+=(--in "$dir")
+      if [[ -n $prev ]]; then runner+=(--again "$prev"); [[ -n $SUBSTALE ]] && runner+=(--again-stale "$SUBSTALE"); fi
+      ((SVAR_BRIEF)) && runner+=(--brief)
+      runner+=("$src" "${SARGS[@]}")
+      [[ -n $tmo ]] && runner=(timeout -k 1 "$tmo" "${runner[@]}")
+      ( export MSYS_NO_PATHCONV=1; unset SVAR_IN
+        if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi
+        exec "${runner[@]}" ) >"$P.sub" 2>"$P.err" </dev/null; rc=$?
+      # 子の返事の文を、この行の出力にする（{名.out}）/ the child's reply text becomes this line's output
+      local rp=''
+      [[ -f $sw/.reply ]] && IFS= read -r -d '' rp <"$sw/.reply"
+      if [[ -n $rp ]]; then printf '%s\n' "$rp" >"$P.out"; else : >"$P.out"; fi ;;
     sh|wsl|py|node)
       local src=$P.cmd
       case $kind in py) src=$P.py ;; node) src=$P.js ;; esac
@@ -906,7 +1051,9 @@ run_call() {
       fi
       [[ -n $tmo ]] && runner=(timeout -k 1 "$tmo" "${runner[@]}")
       ( [[ -z $dir ]] || cd -- "$dir" || exit 126
-        MSYS_NO_PATHCONV=1 "${CHILD_LC[@]}" "${runner[@]}" ) >"$P.out" 2>"$P.err" <"$inp"; rc=$?
+        export MSYS_NO_PATHCONV=1
+        if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi
+        exec "${runner[@]}" ) >"$P.out" 2>"$P.err" <"$inp"; rc=$?
       if [[ -s $P.err && -n $shown ]]; then local e; e=$(<"$P.err"); printf '%s\n' "${e//"$shown"/svar:$nm}" >"$P.err"; fi ;;
   esac
   printf '%s' "$rc" >"$P.code"
@@ -920,6 +1067,7 @@ judge_output() {
 }
 # judge 行 置き場の頭 — 終了コードと出力から状態を決める（JST・JREASON）。状態は観測が決める
 judge() {
+  [[ ${KIND[$1]} == svar ]] && { judge_svar "$1" "$2"; return; }
   local i=$1 P=$2 rc; rc=$(<"$P.code"); JREASON=''
   if [[ $rc == 0 ]]; then
     judge_output "$i" "$P"
@@ -928,6 +1076,29 @@ judge() {
   else
     msg rt_exit_code "$rc"; JST=err JREASON=$MSG
   fi
+}
+# judge_svar 行 置き場の頭 — 展開した行の状態。子の終了コードだけで決めず、子が残した記録（行の数と状態・返事）と照らす。
+# 両方が ok と言う時だけ ok。記録が無ければ（殺された・断られた）ok と言わない
+# judge_svar LINE PREFIX — the state of an expanded line. The child's exit code alone does not decide it: the child's
+# records (counts by state, the reply) must agree. Without records (killed, refused) the line is not ok.
+judge_svar() {
+  local i=$1 P=$2 rc t=0 ok=0 er=0 un=0 sk=0 l ln='' nt='' wj
+  rc=$(<"$P.code"); JREASON=''
+  if [[ -f $P.empty ]]; then msg rt_expand_empty; JST=skipped JREASON=$MSG; : >"$P.code"; return; fi
+  if [[ ( $rc == 124 || $rc == 137 ) && -n ${TMO[i]} ]]; then msg rt_timeout; JST=unknown JREASON=$MSG; return; fi
+  if [[ ! -f $P.x/.counts ]]; then
+    while IFS= read -r l || [[ -n $l ]]; do [[ $l =~ $RE_SUBNOTE ]] && { ln=${BASH_REMATCH[1]} nt=${BASH_REMATCH[2]}; break; }; done <"$P.err"
+    if [[ $rc == 2 && -n $nt ]]; then msg rt_expand_refused "$ln" "$nt"; JST=err JREASON=$MSG; return; fi
+    msg rt_expand_lost "$rc"; JST=err JREASON=$MSG; return
+  fi
+  read -r t ok er un sk <"$P.x/.counts"
+  jset wj "$P.x"
+  put "$i" expanded "{\"lines\":$t,\"ok\":$ok,\"err\":$er,\"unknown\":$un,\"skipped\":$sk,\"work\":$wj}"
+  if ((er)); then msg rt_expand_failed "$t" "$er"; JST=err JREASON=$MSG
+  elif ((un)); then msg rt_expand_unknown "$t" "$un"; JST=unknown JREASON=$MSG
+  elif [[ $rc != 0 ]]; then msg rt_exit_code "$rc"; JST=err JREASON=$MSG
+  elif ((t == 0)); then msg rt_expand_empty; JST=skipped JREASON=$MSG; : >"$P.code"
+  else judge_output "$i" "$P"; fi
 }
 # run_verify 行 場所 — 読み戻し（@verify）。通れば 0。読むだけなので、何度やってもよい
 run_verify() {
@@ -1104,7 +1275,7 @@ stop_services() { # 全部の行が終わったら、起こした物を書いた
     stop_one "$i"
     TRUNC='' extra=''
     clip_field o "$i" out; clip_field e "$i" err
-    jset o "$o"; jset e "$e"; jset n "${NAME[i]}"
+    jset o "$o"; jset e "$e"; jset n "$NS${NAME[i]}"
     [[ -n $TRUNC ]] && extra=",\"truncated\":{${TRUNC%,}}"
     if [[ -n $died ]]; then
       put "$i" state err
@@ -1176,6 +1347,16 @@ again_line() {
   local i=$1 j ps a b
   AST='' AREASON=''
   [[ -n ${SVK[i]} ]] && return 0     # 起こしたままにする行は、毎回起こす
+  if [[ ${KIND[i]} == svar ]]; then
+    # 展開する行は毎回走らせる。前の展開の置き場を子の --again に渡し、どの行を使い回すかは子が一行ずつ決める。
+    # 上の外へ効きうる行が走り直したなら、それも子に伝える（子の行の前の結果も、まだ正しいかは分からない）
+    # A svar line always runs. The child gets the earlier expansion through --again and decides line by line;
+    # if a line above that may have side effects ran again, the child is told, so its earlier results count as stale
+    j=${PREV[${NAME[i]}]-}
+    [[ -n $j ]] && compgen -G "$AGAIN_FROM/$j.x/*.name" >/dev/null && SUBAGAIN=$AGAIN_FROM/$j.x
+    if upstream_ran "$i"; then SUBSTALE=$NS${NAME[UPK]}; elif [[ -n $AGAIN_STALE ]]; then SUBSTALE=$AGAIN_STALE; fi
+    return 0
+  fi
   [[ -n $PURE_ORIG ]] && return 0  # A script can inspect its own path and bytes; execute it afresh.
   same_work "$i" || return 0
   j=${PREV[${NAME[i]}]}; ps=$(<"$AGAIN_FROM/$j.state")
@@ -1195,12 +1376,18 @@ again_line() {
   fi
   # 上の行のうち外へ効きうる行が今回走ったなら、名前で読んでいなくても、その行が変えた物を読んでいるかもしれない。
   # 読むだけの行（@pure・read・say）と @idem の行は走り直す。それ以外は二度やらず、前の結果のまま unknown にする
-  if [[ $ps == ok || $ps == unknown ]] && upstream_ran "$i"; then
-    ((PURE[i] || IDEM[i])) && return 0
-    [[ ${KIND[i]} == say || ${KIND[i]} == read ]] && return 0
-    keep_prev "$i" "$j"; put "$i" reused true; put "$i" stale "${NAME[UPK]}"
-    msg rt_reuse_upstream "${NAME[UPK]}"; AST=unknown AREASON=$MSG
-    return 0
+  # 展開の子では、親の上の行が走り直したことも同じに数える（--again-stale）
+  # In an expansion, a line above in the parent that ran again counts the same way (--again-stale)
+  if [[ $ps == ok || $ps == unknown ]]; then
+    local sn=''
+    if upstream_ran "$i"; then sn=$NS${NAME[UPK]}; elif [[ -n $AGAIN_STALE ]]; then sn=$AGAIN_STALE; fi
+    if [[ -n $sn ]]; then
+      ((PURE[i] || IDEM[i])) && return 0
+      [[ ${KIND[i]} == say || ${KIND[i]} == read ]] && return 0
+      keep_prev "$i" "$j"; put "$i" reused true; put "$i" stale "$sn"
+      msg rt_reuse_upstream "$sn"; AST=unknown AREASON=$MSG
+      return 0
+    fi
   fi
   case $ps in
     ok)
@@ -1312,7 +1499,7 @@ line_lost() {
 # 終了 0 でも、パイプの途中の失敗はここにしか出ない。返事で「できたと言える」に混ぜない（状態と終了コードは変えない）
 noisy_ok() {
   local i=$1 e
-  [[ ${KIND[i]} == write || ${KIND[i]} == say || ${KIND[i]} == read || -n ${SVK[i]} ]] && return 1
+  [[ ${KIND[i]} == write || ${KIND[i]} == say || ${KIND[i]} == read || ${KIND[i]} == svar || -n ${SVK[i]} ]] && return 1
   ((STRICT[i])) && return 1
   [[ -n ${EXPR[i]}${REJ[i]}${VKIND[i]} ]] && return 1
   [[ -s $W/$i.err ]] || return 1
@@ -1387,7 +1574,7 @@ allow_of() { # allow_of 行 変数 — 許しの印（@idem・@pure）の理由�
 # 読んだ行が一つでも ok でなければ出力を出す（落ちた訳を一度で読めるように）
 emit_brief() {
   local i=$1 o='' e='' n rs t it tot okn wb d sj cw lj TRUNC='' extra='' hide=0
-  jset n "${NAME[i]}"
+  jset n "$NS${NAME[i]}"
   if [[ -n ${READERS[i]-} ]]; then
     hide=1
     for d in ${READERS[i]}; do [[ -f $W/$d.state && $(<"$W/$d.state") == ok ]] || { hide=0; break; }; done
@@ -1411,6 +1598,7 @@ emit_brief() {
     [[ $it == *'"ok":'* ]] && { okn=${it#*'"ok":'}; okn=${okn%%[,\}]*}; }
     if ((okn == tot)); then extra+=",\"items\":$tot"; else extra+=",\"items\":$it"; fi
   fi
+  if [[ -f $W/$i.expanded ]]; then it=$(<"$W/$i.expanded"); tot=${it#*'"lines":'}; extra+=",\"expanded\":${tot%%[,\}]*}"; fi
   [[ -f $W/$i.reused ]] && extra+=",\"reused\":true"
   [[ -f $W/$i.pid ]] && extra+=",\"serving\":true"
   if [[ -f $W/$i.cwd && $(<"$W/$i.cwd") != "${SVAR_IN:-$PWD}" ]]; then jset cw "$(<"$W/$i.cwd")"; extra+=",\"cwd\":$cw"; fi
@@ -1418,11 +1606,21 @@ emit_brief() {
   lit_json "$i" lj; extra+=$lj
   printf '{"name":%s,"state":"ok"%s}\n' "$n" "$extra"
 }
+# emit_sub 行 — 展開した行の子の声を、この行の声の前に並べる。子の返事の行と、断りの行は出さない
+# emit_sub LINE — print the child's voices before the line's own voice; not the child's reply or refusal
+emit_sub() {
+  local l
+  [[ -s $W/$1.sub ]] || return 0
+  while IFS= read -r l || [[ -n $l ]]; do
+    [[ $l == '{"line":'* || $l == '{"name":'* ]] && printf '%s\n' "$l"
+  done <"$W/$1.sub"
+}
 emit() {
   local i=$1 o e st rs n a ef ex TRUNC='' extra=''
+  [[ ${KIND[i]} == svar ]] && emit_sub "$i"
   if ((SVAR_BRIEF)) && [[ $(<"$W/$i.state") == ok ]]; then emit_brief "$i"; return; fi
   clip_field o "$i" out; clip_field e "$i" err
-  jset o "$o"; jset e "$e"; jset n "${NAME[i]}"; jset a "$ACTOR"
+  jset o "$o"; jset e "$e"; jset n "$NS${NAME[i]}"; jset a "$ACTOR"
   st=$(<"$W/$i.state"); rs=$(<"$W/$i.reason"); effect_of "$i" ef; jset ef "$ef"
   local code=''; [[ -f $W/$i.code ]] && code=$(<"$W/$i.code"); [[ -z $code ]] && code=null
   [[ -n $rs ]] && { jset rs "$rs"; extra+=",\"note\":$rs"; }
@@ -1430,6 +1628,7 @@ emit() {
   [[ -n $TRUNC ]] && extra+=",\"truncated\":{${TRUNC%,}}"
   [[ -f $W/$i.wrote ]] && extra+=",\"wrote\":$(<"$W/$i.wrote")"
   [[ -f $W/$i.items ]] && extra+=",\"items\":$(<"$W/$i.items")"
+  [[ -f $W/$i.expanded ]] && extra+=",\"expanded\":$(<"$W/$i.expanded")"
   [[ -f $W/$i.reused ]] && extra+=",\"reused\":true"
   if [[ -f $W/$i.stale ]]; then local sa; jset sa "$(<"$W/$i.stale")"; extra+=",\"stale_after\":$sa"; fi
   [[ -f $W/$i.pid ]] && extra+=",\"serving\":true"
@@ -1451,7 +1650,8 @@ emit() {
 do_plan() {
   local i d ws n ef out a s
   jset a "$ACTOR"; jset s "$SHEBANG"
-  printf '{"plan":{"actor":%s,"shebang":%s,"lines":[' "$a" "$s"
+  local hj=''; ((HUMAN)) && hj='"human":true,'
+  printf '{"plan":{"actor":%s,"shebang":%s,%s"lines":[' "$a" "$s" "$hj"
   for ((i = 0; i < N; i++)); do
     ws=''
     for d in ${DEPS[i]}; do jset n "${NAME[d]}"; ws+="$n,"; done
@@ -1461,6 +1661,12 @@ do_plan() {
     if [[ -n ${IN[i]} ]]; then local ij; jset ij "${IN[i]}"; sj+=",\"in\":$ij"; fi
     ((ISBASH[i])) && sj+=",\"bash\":true"
     [[ -n ${SVK[i]} ]] && sj+=",\"serve\":true"
+    if [[ ${KIND[i]} == svar ]]; then
+      # 中身の決まった記術は子の計画を入れ子で出す。パイプや {名.欄} で決まる記術は、走る時に決まる
+      # A fixed script shows the child's plan, nested. A script that comes from a pipe or {name...} is decided at run time
+      if [[ -n ${SUBPLAN[i]-} ]]; then local sp=${SUBPLAN[i]#'{"plan":'}; sj+=",\"expands\":${sp%\}}"
+      else sj+=',"expands":"at run"'; fi
+    fi
     local al; allow_of "$i" al; sj+=$al
     lit_json "$i" al; sj+=$al
     ((i)) && printf ','
@@ -1481,7 +1687,13 @@ ready_line() {
   return 0
 }
 do_run() {
-  W=$(mktemp -d "${TMPDIR:-/tmp}/svar.XXXXXX") || fail2_msg 0 rt_run_temp
+  if [[ -n $SUB_W ]]; then
+    # 展開の子は、親が決めた置き場で走る（親が数と返事を読み、--again が前の展開を見つける）
+    # A child of a svar call works where its parent says, so the parent can read its records and --again can find them
+    W=$SUB_W; mkdir -p -- "$W" || fail2_msg 0 rt_run_temp
+  else
+    W=$(mktemp -d "${TMPDIR:-/tmp}/svar.XXXXXX") || fail2_msg 0 rt_run_temp
+  fi
   [[ -n $AGAIN_FROM ]] && load_prev
   # svar が途中で終わる時も、起こした物を残さない
   trap stop_left EXIT
@@ -1553,19 +1765,33 @@ do_run() {
   stop_services
   check_msg_error
   # 返事: 言ってよい事を状態ごとに分ける。前の走りの結果を使った行は、今回の観測と混ぜない
-  local done_=() noisy=() kept=() sent=() stale=() failed=() skipped=() served=() lines=() st txt k a s lj=''
+  local done_=() noisy=() kept=() sent=() stale=() failed=() skipped=() served=() lines=() lits=() st txt k a s lj='' nl='' c x
+  local cok=0 cerr=0 cun=0 csk=0
   for ((i = 0; i < N; i++)); do
+    # 展開した行は、子の行を先に並べる（子が分けたまま。名前には「この行の名/」が付いている）
+    # An expanded line lists its child's lines first, grouped as the child grouped them, already prefixed
+    if [[ ${KIND[i]} == svar && -f $W/$i.x/.groups ]]; then
+      while IFS=$'\t' read -r c x; do
+        case $c in
+          done) done_+=("$x") ;; noisy) noisy+=("$x") ;; kept) kept+=("$x") ;; sent) sent+=("$x") ;;
+          stale) stale+=("$x") ;; failed) failed+=("$x") ;; skipped) skipped+=("$x") ;; served) served+=("$x") ;;
+          literal) lits+=("$x") ;;
+        esac
+      done <"$W/$i.x/.groups"
+      while IFS=$'\t' read -r x c; do [[ -n $x ]] || continue; jset k "$x"; lj+="$k:\"$c\","; nl+="$x"$'\t'"$c"$'\n'; done <"$W/$i.x/.lines"
+    fi
     st=$(<"$W/$i.state")
     case $st in
-      ok) if [[ -f $W/$i.reused ]]; then kept+=("${NAME[i]}")
-          elif noisy_ok "$i"; then noisy+=("${NAME[i]}")
-          else done_+=("${NAME[i]}"); fi ;;
+      ok) ((cok++))
+          if [[ -f $W/$i.reused ]]; then kept+=("$NS${NAME[i]}")
+          elif noisy_ok "$i"; then noisy+=("$NS${NAME[i]}")
+          else done_+=("$NS${NAME[i]}"); fi ;;
       # 前の結果のままの行は、どの行が走り直したせいかを名前で添える（関係の無さそうな行が unknown になった訳を、一目で読めるように）
-      unknown) if [[ -f $W/$i.stale ]]; then msg rt_stale_item "${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG"); else sent+=("${NAME[i]}"); fi ;;
-      err) failed+=("${NAME[i]}") ;; *) skipped+=("${NAME[i]}") ;;
+      unknown) ((cun++)); if [[ -f $W/$i.stale ]]; then msg rt_stale_item "$NS${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG"); else sent+=("$NS${NAME[i]}"); fi ;;
+      err) ((cerr++)); failed+=("$NS${NAME[i]}") ;; *) ((csk++)); skipped+=("$NS${NAME[i]}") ;;
     esac
-    [[ -f $W/$i.stopped ]] && served+=("${NAME[i]}")
-    jset k "${NAME[i]}"; lj+="$k:\"$st\","
+    [[ -f $W/$i.stopped ]] && served+=("$NS${NAME[i]}")
+    jset k "$NS${NAME[i]}"; lj+="$k:\"$st\","; nl+="$NS${NAME[i]}"$'\t'"$st"$'\n'
   done
   # IFS は一バイト目しか使わないので、多バイトの「、」は手でつなぐ
   join() {
@@ -1581,7 +1807,7 @@ do_run() {
   ((${#failed[@]})) && { join txt "${failed[@]}"; msg rt_reply_failed "$txt"; lines+=("$MSG"); }
   ((${#skipped[@]})) && { join txt "${skipped[@]}"; msg rt_reply_skipped "$txt"; lines+=("$MSG"); }
   ((${#served[@]})) && { join txt "${served[@]}"; msg rt_reply_served "$txt"; lines+=("$MSG"); }
-  local lits=() ln rf
+  local ln rf
   for ((i = 0; i < N; i++)); do
     [[ -n ${LIT[i]:-} ]] || continue
     while IFS=$'\t' read -r ln rf; do [[ -n $ln ]] && { msg rt_literal_item "$rf" "$ln"; lits+=("$MSG"); }; done <<<"${LIT[i]}"
@@ -1591,13 +1817,31 @@ do_run() {
   [[ -z $txt ]] && { msg rt_empty_run; txt=$MSG; }
   local state=ok rc=0
   if ((${#failed[@]})); then state=err rc=1; elif ((${#sent[@]} + ${#stale[@]})); then state=unknown rc=3; fi
+  if ((SUBDEPTH)); then
+    # 親の svar の行が読む記録: 自分の行の数（状態ごと）・返事の文・分け方・名前ごとの状態
+    # Records for the parent's svar line: own lines by state, the reply text, the groups, and every name's state
+    printf '%s %s %s %s %s\n' "$N" "$cok" "$cerr" "$cun" "$csk" >"$W/.counts"
+    printf '%s' "$txt" >"$W/.reply"
+    printf '%s' "$nl" >"$W/.lines"
+    { for x in "${done_[@]}"; do printf 'done\t%s\n' "$x"; done
+      for x in "${noisy[@]}"; do printf 'noisy\t%s\n' "$x"; done
+      for x in "${kept[@]}"; do printf 'kept\t%s\n' "$x"; done
+      for x in "${sent[@]}"; do printf 'sent\t%s\n' "$x"; done
+      for x in "${stale[@]}"; do printf 'stale\t%s\n' "$x"; done
+      for x in "${failed[@]}"; do printf 'failed\t%s\n' "$x"; done
+      for x in "${skipped[@]}"; do printf 'skipped\t%s\n' "$x"; done
+      for x in "${served[@]}"; do printf 'served\t%s\n' "$x"; done
+      for x in "${lits[@]}"; do printf 'literal\t%s\n' "$x"; done; } >"$W/.groups"
+  fi
   jset txt "$txt"; jset a "$ACTOR"; jset s "$SHEBANG"; local wj; jset wj "$W"
   local obs; printf -v obs '%(%Y-%m-%dT%H:%M:%S%z)T' -1
   local cj aj=''; jset cj "${SVAR_IN:-$PWD}"
   ((${#SARGS[@]})) && aj+=",\"args\":${#SARGS[@]}"
+  ((HUMAN)) && aj+=',"human":true'
   if [[ -n $AGAIN_FROM ]]; then local gj; jset gj "$AGAIN_FROM"; aj+=",\"again\":$gj"; fi
   if ((SVAR_BRIEF)); then
     local bj=''; [[ -n $AGAIN_FROM ]] && bj=",\"again\":$gj"
+    ((HUMAN)) && bj+=',"human":true'
     printf '{"reply":{"text":%s},"summary":{"state":"%s","actor":%s,"work":%s%s}}\n' "$txt" "$state" "$a" "$wj" "$bj"
   else
   printf '{"reply":{"text":%s},"summary":{"state":"%s","actor":%s,"shebang":%s,"impl":"bash %s","work":%s,"cwd":%s%s,"lines":{%s},"observed":"%s"}}\n' \
@@ -1694,6 +1938,28 @@ one_line() {
   do_run
 }
 
+# human_check — 人間の詠唱（Hello, world）を確かめる。標準入力が端末で、sudo のパスワードがいまこの場で通った時だけ通す。
+# パスワードは svar を通らない（sudo が端末から直に読む）。前に通した sudo の覚えは使わない（-k）。
+# AI の手順には端末もパスワードも無いので、ここで止まる。Windows の sudo.exe はパスワードを訊かないので、WSL の sudo に訊く
+# human_check — confirm a person's chant: standard input is a terminal and the sudo password passes now. The password
+# never passes through Svar (sudo reads the terminal), and sudo's cached credentials are not used (-k). A program has
+# neither a terminal nor the password, so it stops here. Windows sudo.exe asks for no password, so WSL's sudo is asked.
+human_check() {
+  local me='' su p
+  [[ -t 0 ]] || fail2_msg "$HELLO_LNO" parse_hello_tty
+  msg rt_hello_prompt; p=$MSG
+  for su in /usr/bin/sudo /bin/sudo /usr/local/bin/sudo ''; do [[ -n $su && -x $su ]] && break; done
+  if [[ -n $su ]]; then
+    "$su" -k -p "$p" true || fail2_msg "$HELLO_LNO" parse_hello_denied
+  elif ((ONWIN)) && type -P wsl.exe >/dev/null; then
+    wsl.exe ${SVAR_WSL_DISTRO:+-d "$SVAR_WSL_DISTRO"} -e sudo -k -p "$p" true || fail2_msg "$HELLO_LNO" parse_hello_denied
+  else
+    fail2_msg "$HELLO_LNO" parse_hello_nosudo
+  fi
+  me=$(id -un 2>/dev/null) || me=human
+  [[ -z $ACTOR_GIVEN || $ACTOR_GIVEN == "$me" ]] || fail2_msg "$HELLO_LNO" parse_actor_conflict "$ACTOR_GIVEN" "$me"
+  ACTOR=$me
+}
 check_in() { # 作業の場所（--in / SVAR_IN）は、走らせる前に確かめて絶対の道にする
   [[ -z $SVAR_IN ]] && return 0
   [[ -d $SVAR_IN ]] || fail2_msg 0 rt_cwd_missing "$SVAR_IN"
@@ -1732,11 +1998,18 @@ main() {
       --argv-sha256) RECV_JSON="{\"args\":$#}"; refuse rt_argv_misplaced ;;
       --plan) want_plan=1; ((n++)) ;;
       --brief) SVAR_BRIEF=1; ((n++)) ;;
-      --as|--again|--in)
+      --as|--again|--in|--again-stale)
         ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
         ((n++))
-        case $a in --as) ACTOR=${!n} ;; --again) AGAIN_FROM=${!n} ;; --in) SVAR_IN=${!n} ;; esac
+        case $a in --as) ACTOR=${!n} ;; --again) AGAIN_FROM=${!n} ;; --in) SVAR_IN=${!n} ;; --again-stale) AGAIN_STALE=${!n} ;; esac
         ((n++)) ;;
+      --sub)
+        # svar の呼び出しが子を起こす時の印: 深さ・作業の置き場・名前の頭 / used by the svar call: depth, work directory, name prefix
+        ((n + 3 <= $#)) || fail2_msg 0 rt_missing_option_value "$a"
+        local nd=$((n + 1)) nw=$((n + 2)) nn=$((n + 3))
+        SUBDEPTH=${!nd} SUB_W=${!nw} NS=${!nn}
+        [[ $SUBDEPTH =~ ^[1-9][0-9]*$ ]] || { SUBDEPTH=0; fail2_msg 0 rt_missing_option_value "$a"; }
+        ((n += 4)) ;;
       -) script=-; have=1; ((n++)); break ;;
       -?*) fail2_msg 0 rt_unknown_option "$a" ;;
       *) script=$a; have=1; ((n++)); break ;;
@@ -1745,9 +2018,12 @@ main() {
   ((have)) || script=-
   shift $((n - 1))
   SARGS=("$@")
+  ((SUBDEPTH > SVAR_EXPAND_DEPTH)) && fail2_msg 0 rt_expand_depth "$SVAR_EXPAND_DEPTH"
   check_in
   load "$script"
+  ((SUBDEPTH && N > SVAR_EXPAND_MAX)) && fail2_msg 0 rt_expand_max "$N" "$SVAR_EXPAND_MAX"
   if ((want_plan)); then do_plan; exit 0; fi
+  ((HUMAN)) && human_check
   do_run
 }
 if [[ $SVAR_BRIEF != 0 && $SVAR_BRIEF != 1 ]]; then
