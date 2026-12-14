@@ -122,4 +122,73 @@ r = a!.sh("true")
 END
 E
 ok expand_rescued '((RC == 0)) && field run "\"rescued\":1" && field run "\"state\":\"ok\"" && has "失敗したが、拾い直した: run/a（「run/r」が拾い直した）"'
+
+# --- 0.15.0: 組の write も @expect・@reject を通す（控える時）。通らなければ組は一つも書かない ---
+run c_tx_expect <<'E'
+As t, plz.
+@tx(cfg) @expect("NOPE")
+w = write("out/e.txt") <<'END'
+x
+END
+@tx(cfg)
+w2 = write("out/f.txt") <<'END'
+y
+END
+E
+ok tx_expect_checked '((RC == 1)) && [[ ! -e out/e.txt && ! -e out/f.txt ]] && field w "\"state\":\"err\"" && field w "@expect に合わない" && field w2 "\"state\":\"skipped\""'
+run c_tx_reject <<'E'
+As t, plz.
+@tx(rj) @reject("out/")
+w = write("out/r.txt") <<'END'
+x
+END
+E
+ok tx_reject_checked '((RC == 1)) && [[ ! -e out/r.txt ]] && field w "\"state\":\"err\""'
+run c_tx_expect_ok <<'E'
+As t, plz.
+@tx(ok1) @expect("out/g")
+w = write("out/g.txt") <<'END'
+x
+END
+E
+ok tx_expect_pass '((RC == 0)) && [[ $(cat out/g.txt) == x ]] && field w "\"state\":\"ok\""'
+
+# --- 0.15.0: 組の確定（書く瞬間）は、同じ資源を握る行が走っていない時にだけ。待つ間は新しく握らせない ---
+run c_tx_hold <<'E'
+As t, plz.
+@tx(g) @hold(r)
+w = write("out/h.txt") <<'END'
+new
+END
+@tx(g)
+slow = sh("sleep 1")
+@hold(r)
+other = sh("cat out/h.txt 2>/dev/null || echo none; sleep 2; cat out/h.txt 2>/dev/null || echo none")
+E
+ok tx_hold_covers_commit '((RC == 0)) && field other "\"out\":\"none\\nnone\"" && [[ $(cat out/h.txt) == new ]]'
+
+run c_tx_alone <<'E'
+As t, plz.
+@tx(a) @hold(*)
+w = write("out/s.txt") <<'END'
+new
+END
+@tx(a)
+slow = sh("sleep 1")
+bg = sh("sleep 2")
+mid = sh("sleep 1.3")
+late = mid.sh("cat out/s.txt 2>/dev/null || echo none; sleep 1; cat out/s.txt 2>/dev/null || echo none")
+E
+ok tx_alone_waits_for_all '((RC == 0)) && field late "\"out\":\"new\\nnew\"" && [[ $(cat out/s.txt) == new ]]'
+
+# --- 0.15.0: 終了 0 でも、| の後ろに終了コードが隠れる行は「できたと言える」に混ぜない ---
+run c_piped <<'E'
+As t, plz.
+hidden = sh("false | tail -1")
+seen = sh("echo fine")
+@strict strict = sh("echo fine | tail -1")
+@expect("fine") ex = sh("echo fine | tail -1")
+alt = sh("false || echo fine")
+E
+ok reply_piped_named '((RC == 0)) && field hidden "\"state\":\"ok\"" && has "できたと言える: seen、strict、ex、alt" && has "| の左の失敗はこの行の状態に出ない" && has "でもよい）: hidden"'
 cd "$_cw" || exit 2

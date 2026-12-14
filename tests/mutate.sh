@@ -72,6 +72,10 @@ declare -A WHY=(
   [tx_emit_early]='組の決まる前に、組の行の声を出す'
   [tx_rollback_keep_out]='書かなかった write の出力に、書く先の道を残す'
   [tx_serve_ok]='@serve の行に @tx を許す'
+  [tx_expect_skip]='@tx の write の @expect・@reject を見ない（0.15.0）'
+  [tx_commit_unheld]='@tx の確定を、同じ資源を握る行が走っている間にも行う（0.15.0）'
+  [resv_ignored]='確定を待つ組が控えた資源を、ほかの行に握らせる（0.15.0）'
+  [piped_as_done]='| の後ろに終了コードが隠れる行を「できたと言える」に混ぜる（0.15.0）'
   [staged_any]='@tx の write でない行にも {名.staged} を許す'
   [graph_no_op]='--graph が拾い直しの辺を . と描く'
   [expand_rescued_lost]='展開の子で拾い直した数を、親へ渡さない'
@@ -206,6 +210,10 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     tx_emit_early) swap "$f" ' [[ -z ${TX[i]} || -n ${TXRES[${TX[i]}]-} ]] || break 2;' '' ;;
     tx_rollback_keep_out) swap "$f" '; : >"$W/$i.out"' '' ;;
     tx_serve_ok) swap "$f" '    [[ -n ${TX[i]} ]] && fail2_msg "$LNO" parse_tx_serve' '    :' ;;
+    tx_expect_skip) swap "$f" 'if [[ $JST != ok ]]; then rm -f -- "$P.pending" "$P.wrote"; st=$JST reason=$JREASON; fi' ':' ;;
+    tx_commit_unheld) swap "$f" '    if [[ -z $bad ]] && tx_holds_busy "$g"; then continue; fi' '    :' ;;
+    resv_ignored) swap "$f" '  ((RESV_ALL)) && return 1' '  :' ;;
+    piped_as_done) swap "$f" '          elif piped_shape "$i"; then piped+=("$NS${NAME[i]}")' '          elif false; then :' ;;
     staged_any) swap "$f" '|| fail2_msg "$LNO" parse_staged_not_tx "${NAME[$1]}"; }' '|| :; }' ;;
     graph_no_op) swap "$f" "((RESC[i])) && { op='!.'; ((PIPE[i])) && op='!|'; }" ':' ;;
     expand_rescued_lost) swap "$f" '"$csk" "$cres" >"$W/.counts"' '"$csk" >"$W/.counts"' ;;
@@ -308,7 +316,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
   bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
   return 0
 }
-ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost'
+ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost tx_expect_skip tx_commit_unheld resv_ignored piped_as_done'
 red=0 green=0 miss=0 MISSED=() GREEN=()
 for k in ${SVAR_MUT:-$ALL}; do
   mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }

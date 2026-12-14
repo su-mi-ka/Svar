@@ -461,6 +461,10 @@ group line wait until the group is settled. A Bash chunk below the whole group r
 for every line above it); a chunk between two lines of one group runs before the group is settled and sees the files
 as they were. `@tx` cannot stand on an `@serve` line.
 Only `write` is held: Svar cannot take back what a `sh` line did, so the other lines of a group are its conditions.
+Since 0.15.0 a `write` in a group goes through `@expect` and `@reject` like any other `write`, both when its content
+is held and when it is put in place; if it fails, the group writes nothing. And the moment of writing is covered by
+`@hold`: a group whose `write` holds a resource is settled only when no other running line holds it (with `@hold(*)`,
+only when nothing else runs, and no new line starts while it waits).
 
 ```
 @tx(config)
@@ -628,7 +632,7 @@ Inside a `|*` item: `SVAR_ITEM`, `SVAR_INDEX`.
 | Types a call, mark or name that does not exist | The whole script is refused before any line runs (exit 2) |
 | Reports success because the command returned | Four states. The reply is written by the language, from observation |
 | Treats "sent" as "done" | `@verify`; without a passing read-back the line is `unknown` |
-| Trusts exit 0 behind a pipeline (`pytest \| tail`) | `@strict`, `@expect`, `@reject` |
+| Trusts exit 0 behind a pipeline (`pytest \| tail`) | `@strict`, `@expect`, `@reject`; without them the reply names the line apart from "done" (0.15.0) |
 | Reads clipped output as the whole | Head and tail are kept, `truncated` says how much is missing and where all of it is |
 | Takes a timeout for "did not happen" | `@timeout` gives `unknown` |
 | Repeats a step that must not be repeated | Explicit retries and resends after unknown require @idem; err steps rerun under --again |
@@ -708,6 +712,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.12.0 | `svar` (alias `展開`): statements written by one step run as another Svar, with every check, nested, limited, resumable; fixed scripts read before running. `Hello, world`: a person at a terminal, confirmed by sudo, skips the actor line and the reasons. Commands start one process sooner on Windows (no `env`) |
 | 0.13.0 | Marks on lines of their own attach to the next statement; a mark line with no statement after it is refused (exit 2). Ledger #19: Windows programs built with an ANSI `main` (Git for Windows' `curl`) re-encode their arguments in the system code page, so Japanese text is passed in files |
 | 0.14.0 | From berylx: `@hold(name)` keeps lines that share a resource apart (`@hold(*)` runs alone); `receiver!.call` and `receiver !| call` pick a failed line up with its error (never an `unknown` one); `@tx(group)` puts the group's writes in place only when every line of it is `ok`, with `{name.staged}` to check them first; `--graph` draws the tree as Mermaid |
+| 0.15.0 | `@tx` writes go through `@expect` / `@reject` (held and put in place); a group is put in place only when no other running line holds a resource of its writes (`@hold(*)`: nothing runs, nothing new starts while it waits). The reply names an `sh` / `wsl` line that pipes into `tail`, `head`, `grep`, `wc` and the like and has no success condition apart from "done": a failure on the left of the pipe would not show in its state |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

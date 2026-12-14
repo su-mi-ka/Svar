@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.14.0
+SVAR_VERSION=0.15.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -187,6 +187,7 @@ declare -A MSG_EN=(
   [rt_reply_stale]='Earlier result kept, possibly stale because a line above ran again: %s'
   [rt_stale_item]='%s (after "%s" ran again)'
   [rt_reply_noisy]='Exited 0 but wrote to stderr, with no success condition (add @strict, @expect, @reject or @verify to judge it): %s'
+  [rt_reply_piped]='Exited 0, but a failure on the left of a pipe would not show in the state (add @strict for pipefail, or @expect / @reject): %s'
   [rt_empty_run]='Nothing ran.'
   [rt_reply_literal]='Passed to Bash unchanged (Svar does not substitute inside Bash blocks): %s'
   [rt_literal_item]='%s (line %s)'
@@ -367,6 +368,7 @@ declare -A MSG_JA=(
   [rt_reply_stale]='前の走りの結果のまま（上の行が走り直したので、まだ正しいかは分からない）: %s'
   [rt_stale_item]='%s（上の「%s」が走り直した）'
   [rt_reply_noisy]='終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: %s'
+  [rt_reply_piped]='終了 0 だが、| の左の失敗はこの行の状態に出ない（@strict を付ければ pipefail で判じる。@expect・@reject でもよい）: %s'
   [rt_empty_run]='何も走らなかった'
   [rt_reply_literal]='bash の塊の中なので、埋めずにそのまま bash へ渡した（svar は bash の塊の中を埋めない）: %s'
   [rt_literal_item]='%s（%s 行目）'
@@ -1564,6 +1566,9 @@ exec_line() {
         printf '{"bytes":%s,"sha256":"%s","staged":true}' "$((sz))" "${sg%% *}" >"$P.wrote"
         printf '%s\n' "$cmd" >"$P.out"; : >"$P.err"; put "$i" code 0; : >"$P.pending"
         msg rt_tx_staged "${TX[i]}"; st=ok reason=$MSG
+        # 0.15.0: 組の write も、ふつうの write と同じ judge_output を通す。通らなければ控えを捨て、組は一つも書かない
+        judge_output "$i" "$P"
+        if [[ $JST != ok ]]; then rm -f -- "$P.pending" "$P.wrote"; st=$JST reason=$JREASON; fi
       else
         : >"$P.out"; : >"$P.err"; put "$i" code ''; msg rt_line_lost; st=err reason=$MSG
       fi
@@ -1606,6 +1611,19 @@ noisy_ok() {
   [[ -s $W/$i.err ]] || return 1
   e=$(<"$W/$i.err")
   [[ $e == *[![:space:]]* ]]
+}
+# piped_shape 行 — sh・wsl の行が、| の後ろへ出力を流していて（|| と |& は数えない）、成功の条件を一つも書いていないか。
+# 終了コードは | のいちばん右の物になるので、左の失敗（pytest | tail の赤）はこの行の状態に出ない（0.15.0）
+# piped_shape LINE — an sh or wsl line that pipes into another command (not || or |&) and states no success condition.
+# The exit code is the rightmost command's, so a failure on the left (pytest | tail) does not show in the state (0.15.0)
+piped_shape() {
+  local i=$1 t
+  [[ ${KIND[i]} == sh || ${KIND[i]} == wsl ]] || return 1
+  [[ -n ${SVK[i]} ]] && return 1
+  ((STRICT[i])) && return 1
+  [[ -n ${EXPR[i]}${REJ[i]}${VKIND[i]} ]] && return 1
+  t=${ARG[i]}$'\n'${BODY[i]}
+  [[ $t =~ (^|[^|])\|[[:blank:]]*(tail|head|wc|sort|uniq|cut|tr|tee|cat|sed|awk|grep|column|xargs)([[:blank:]]|$) ]]
 }
 effect_of() {
   case ${KIND[$1]} in
@@ -1827,6 +1845,9 @@ hold_free() {
   local -a hs; local h
   read -ra hs <<<"${HOLD[$1]}"
   ((ALONE >= 0)) && return 1
+  # @hold(*) の書く行の確定を待つ間は、新しい行を起こさない（走っている行が尽きるのを待つ間に、後から来た行に割り込ませない・0.15.0）。
+  # 名前の資源は控えなくてよい: 握っている行が終わったのと同じ周回で、起こす前に tx_settle が書くから
+  ((RESV_ALL)) && return 1
   for h in "${hs[@]}"; do
     if [[ $h == '*' ]]; then ((running == 0)) || return 1; else [[ -z ${HELD[$h]+x} ]] || return 1; fi
   done
@@ -1853,6 +1874,9 @@ tx_settle() {
     for i in ${TXMEM[$g]}; do ((DONE[i])) || continue 2; done
     bad='' stop=''
     for i in ${TXMEM[$g]}; do st=$(<"$W/$i.state"); [[ $st == ok ]] || { bad=${NAME[i]}; break; }; done
+    # 0.15.0: 書く前に、組の write が握る資源を、ほかに走っている行が握っていないかを見る。握っていたら控えて、
+    # その行が終わるのを待つ（控えた資源は新しく握らせない）。書く瞬間を @hold が覆う
+    if [[ -z $bad ]] && tx_holds_busy "$g"; then continue; fi
     for i in ${TXMEM[$g]}; do
       [[ -f $W/$i.pending ]] || continue
       rm -f -- "$W/$i.pending"
@@ -1867,6 +1891,8 @@ tx_settle() {
       if [[ $(<"$W/$i.code") != 0 ]]; then
         msg rt_tx_commit_failed "$g"; put "$i" state err; put "$i" reason "$MSG"; stop=${NAME[i]}; continue
       fi
+      judge_output "$i" "$W/$i"
+      if [[ $JST != ok ]]; then put "$i" state "$JST"; put "$i" reason "$JREASON"; stop=${NAME[i]}; continue; fi
       put "$i" verified true
       if [[ -n ${VKIND[i]} ]] && ! run_verify "$i" "$dir"; then
         msg rt_unverified; put "$i" state unknown; put "$i" reason "$MSG"; stop=${NAME[i]}; continue
@@ -1874,7 +1900,31 @@ tx_settle() {
       msg rt_tx_committed "$g"; put "$i" reason "$MSG"
     done
     TXRES[$g]=1
+    tx_release "$g"
   done
+}
+# tx_holds_busy 組 — 組の書く行が握る資源が、ほかに走っている行に握られているか（* なら、走っている行が一つでもあるか）。
+# 握られていれば 0。* の時は待つ間、新しい行を起こさない印（RESV_ALL）を立てる
+tx_holds_busy() {
+  local g=$1 i h busy=1 j
+  local -a hs
+  for i in ${TXMEM[$g]}; do
+    [[ -f $W/$i.pending ]] || continue
+    read -ra hs <<<"${HOLD[i]}"
+    for h in "${hs[@]}"; do
+      if [[ $h == '*' ]]; then
+        RESV_ALL=1
+        for ((j = 0; j < N; j++)); do ((STARTED[j] && !DONE[j])) && busy=0; done
+      else
+        [[ -n ${HELD[$h]+x} ]] && busy=0
+      fi
+    done
+  done
+  return $busy
+}
+tx_release() {
+  RESV_ALL=0
+  return 0
 }
 # ready_line 行 — 待つ相手が全部終わったか（塊は上の全部、塊の後ろの行はその塊も）。do_run の DONE と DP を読む
 ready_line() {
@@ -1907,7 +1957,7 @@ do_run() {
   # 声は前と同じ順（波の順、同じ波の中は書いた順）で、その波の行が全部終わった所で出す
   local maxw=0 w i d running=0 nextw=0 low=0 fin=0 got DP=0 TLOW=0
   local -a WL=() STARTED=() DONE=() PIDOF=() TRIG=() AGW=()
-  local -A HELD=() TXMEM=() TXRES=(); local ALONE=-1
+  local -A HELD=() TXMEM=() TXRES=(); local ALONE=-1 RESV_ALL=0
   for ((i = 0; i < N; i++)); do
     STARTED[i]=0 DONE[i]=0 READERS[i]='' TRIG[i]=0 AGW[i]=0
     [[ -n ${TX[i]} ]] && TXMEM[${TX[i]}]+=" $i"
@@ -1974,7 +2024,7 @@ do_run() {
   stop_services
   check_msg_error
   # 返事: 言ってよい事を状態ごとに分ける。前の走りの結果を使った行は、今回の観測と混ぜない
-  local done_=() noisy=() kept=() sent=() stale=() failed=() skipped=() served=() rescued=() lines=() lits=() st txt k a s lj='' nl='' c x
+  local done_=() noisy=() piped=() kept=() sent=() stale=() failed=() skipped=() served=() rescued=() lines=() lits=() st txt k a s lj='' nl='' c x
   local cok=0 cerr=0 cun=0 csk=0 cres=0
   # 拾い直し: 失敗した行のうち、それを受け手にした !. / !| の行が ok で終わった物（失敗は記録に残し、返事で名指す）
   local -a RESCUER=()
@@ -1988,7 +2038,7 @@ do_run() {
     if [[ ${KIND[i]} == svar && -f $W/$i.x/.groups ]]; then
       while IFS=$'\t' read -r c x; do
         case $c in
-          done) done_+=("$x") ;; noisy) noisy+=("$x") ;; kept) kept+=("$x") ;; sent) sent+=("$x") ;;
+          done) done_+=("$x") ;; noisy) noisy+=("$x") ;; piped) piped+=("$x") ;; kept) kept+=("$x") ;; sent) sent+=("$x") ;;
           stale) stale+=("$x") ;; failed) failed+=("$x") ;; skipped) skipped+=("$x") ;; served) served+=("$x") ;;
           rescued) rescued+=("$x") ;;
           literal) lits+=("$x") ;;
@@ -2001,6 +2051,7 @@ do_run() {
       ok) ((cok++))
           if [[ -f $W/$i.reused ]]; then kept+=("$NS${NAME[i]}")
           elif noisy_ok "$i"; then noisy+=("$NS${NAME[i]}")
+          elif piped_shape "$i"; then piped+=("$NS${NAME[i]}")
           else done_+=("$NS${NAME[i]}"); fi ;;
       # 前の結果のままの行は、どの行が走り直したせいかを名前で添える（関係の無さそうな行が unknown になった訳を、一目で読めるように）
       unknown) ((cun++)); if [[ -f $W/$i.stale ]]; then msg rt_stale_item "$NS${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG"); else sent+=("$NS${NAME[i]}"); fi ;;
@@ -2018,6 +2069,7 @@ do_run() {
   }
   ((${#done_[@]})) && { join txt "${done_[@]}"; msg rt_reply_done "$txt"; lines+=("$MSG"); }
   ((${#noisy[@]})) && { join txt "${noisy[@]}"; msg rt_reply_noisy "$txt"; lines+=("$MSG"); }
+  ((${#piped[@]})) && { join txt "${piped[@]}"; msg rt_reply_piped "$txt"; lines+=("$MSG"); }
   ((${#kept[@]})) && { join txt "${kept[@]}"; msg rt_reply_kept "$txt"; lines+=("$MSG"); }
   ((${#sent[@]})) && { join txt "${sent[@]}"; msg rt_reply_sent "$txt"; lines+=("$MSG"); }
   ((${#stale[@]})) && { join txt "${stale[@]}"; msg rt_reply_stale "$txt"; lines+=("$MSG"); }
@@ -2043,6 +2095,7 @@ do_run() {
     printf '%s' "$nl" >"$W/.lines"
     { for x in "${done_[@]}"; do printf 'done\t%s\n' "$x"; done
       for x in "${noisy[@]}"; do printf 'noisy\t%s\n' "$x"; done
+      for x in "${piped[@]}"; do printf 'piped\t%s\n' "$x"; done
       for x in "${kept[@]}"; do printf 'kept\t%s\n' "$x"; done
       for x in "${sent[@]}"; do printf 'sent\t%s\n' "$x"; done
       for x in "${stale[@]}"; do printf 'stale\t%s\n' "$x"; done

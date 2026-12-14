@@ -506,7 +506,9 @@ ok bash_heredoc_keeps_stmt_like 'field bash:8 "丁 = sh(\\\"塊の中\\\")"'
 OUT=$(bash "$SVAR" --plan "$T/mixed.svar" 2>&1); RC=$?
 ok plan_bash_chunks '((RC == 0)) && has "\"name\":\"bash:2\",\"call\":\"sh\",\"wave\":0" && has "\"bash\":true"'
 printf 'As t, plz.\n\n\necho $LINENO; nosuchcmd_svar\n' >"$T/lineno.svar"
-OUT=$(bash "$SVAR" "$T/lineno.svar" 2>&1); RC=$?
+# bash の「line 4:」は LANG=ja_JP の環境で「行 4:」に訳される（WSL の login シェルで落ちた・2026-12-14 に測った）。行番号だけを見る柵なので、
+# この一本だけ言葉を C.UTF-8 にする（svar は呼んだ人の LC_ALL を子へそのまま渡す）
+OUT=$(LC_ALL=C.UTF-8 bash "$SVAR" "$T/lineno.svar" 2>&1); RC=$?
 ok bash_line_numbers 'field bash:4 "\"out\":\"4\"" && field bash:4 "svar:bash:4: line 4:"'
 cat >"$T/cont.svar" <<'E'
 As t, plz.

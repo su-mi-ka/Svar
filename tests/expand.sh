@@ -14,7 +14,8 @@ after = run?.sh("echo '{run.out}' | wc -l")
 E
 ok expand_pipe_lines '((RC == 0)) && field run/a "\"out\":\"A\"" && field run/b "\"out\":\"BA\"" && field run/b "\"state\":\"ok\""'
 ok expand_pipe_line '((RC == 0)) && field run "\"expanded\":{\"lines\":2,\"ok\":2,\"err\":0,\"unknown\":0,\"skipped\":0," && field run "\"out\":\"できたと言える: run/a、run/b\""'
-ok expand_pipe_reply 'has "できたと言える: gen、run/a、run/b、run、after" && has "\"run/a\":\"ok\",\"run/b\":\"ok\",\"run\":\"ok\""'
+# 0.15.0: after は echo … | wc -l で、| の左の失敗が状態に出ないので「できたと言える」から外れて札が付く
+ok expand_pipe_reply 'has "できたと言える: gen、run/a、run/b、run" && has "でもよい）: after" && has "\"run/a\":\"ok\",\"run/b\":\"ok\",\"run\":\"ok\""'
 ok expand_pipe_out 'field after "\"out\":\"1\""'
 ok expand_order '[[ $OUT == *"\"name\":\"run/b\""*"\"name\":\"run\""* ]]'
 
