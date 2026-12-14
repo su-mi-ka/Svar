@@ -6,12 +6,15 @@
 #
 #   svar 記術.svar          走らせる
 #   svar --plan 記術.svar   走らせずに、波・待つ相手・外へ効くかを出す
+#   svar --graph 記術.svar  同じ木を Mermaid の図にする（走らせない）
 #   svar - < 記術.svar      標準入力から
 #
 #   記術の一行: [印…] 名 = 呼び出し / 受け手.呼び出し / 受け手?.呼び出し / 受け手 | 呼び出し / 受け手 ?| 呼び出し
+#               / 受け手!.呼び出し / 受け手 !| 呼び出し（受け手が失敗した時だけ走る拾い直し）
 #     呼び出し: sh wsl(linux) py(python) node(js) read(読む) say(声) に ("文字") か <<区切り
 #     <<END は次の行から END だけの行までを渡し {名.out} を埋める。<<'END' は一字も変えない
 #     | は受け手の出力（全文）を標準入力へ渡す。印: @idem @pure @strict @timeout(秒) @expect @reject @verify
+#     @hold(名) 同じ名を握る行は同時に走らない（* は一本だけで走る）/ @tx(組) 組の全部が ok の時だけ write を書く
 #
 #   svar --as 名 [印…] -c '命令'      bash -c の代わり。受け取った命令を確かめてから走らせる
 #   svar --as 名 [印…] -s < 命令      命令を標準入力から（境目を通らない・いちばん安全）
@@ -23,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.13.0
+SVAR_VERSION=0.14.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -73,6 +76,9 @@ declare -A MSG_EN=(
   [parse_timeout_seconds]='Expected a duration in seconds for @timeout.'
   [parse_annotation_alone]='The annotation line at line %s has no statement after it. Put a statement (name = call(...)) on the next line or on the same line.'
   [parse_unknown_annotation]='Unknown annotation '\''@%s'\''.'
+  [parse_tx_twice]='Only one @tx per step.'
+  [parse_tx_serve]='@tx cannot be used on an @serve step (a process left running has nothing to commit).'
+  [parse_staged_not_tx]='{%s.staged} needs a write step marked with @tx.'
   [parse_reserved_name]='The name '\''_'\'' is reserved for the receiver.'
   [parse_duplicate_name]='The name '\''%s'\'' is already in use.'
   [parse_expected_call]='Expected a call, found '\''%s'\''.'
@@ -168,6 +174,15 @@ declare -A MSG_EN=(
   [rt_reply_sent]='Sent, effect unconfirmed: %s'
   [rt_reply_failed]='Failed: %s'
   [rt_reply_skipped]='Skipped: %s'
+  [rt_reply_rescued]='Failed, then picked up by a rescue step: %s'
+  [rt_rescued_item]='%s (picked up by "%s")'
+  [rt_rescue_notfailed]='not rescued: "%s" did not fail'
+  [rt_rescue_unknown]='not rescued: "%s" was only sent and may have taken effect, so another path could do it twice'
+  [rt_tx_staged]='held for transaction "%s": written only when every step in it is ok'
+  [rt_tx_committed]='written: every step in transaction "%s" was ok'
+  [rt_tx_rolled_back]='not written: in transaction "%s", "%s" was not ok'
+  [rt_tx_commit_failed]='writing failed while committing transaction "%s"'
+  [rt_tx_after_fail]='not written: committing transaction "%s" stopped at "%s"'
   [rt_reply_served]='Started and stopped at the end of the run: %s'
   [rt_reply_stale]='Earlier result kept, possibly stale because a line above ran again: %s'
   [rt_stale_item]='%s (after "%s" ran again)'
@@ -191,7 +206,7 @@ declare -A MSG_EN=(
   [bad_language]='Unsupported SVAR_LANG "%s". Use en or ja.'
   [catalog_error]='svar: missing or invalid message %s [%s]'
   [help]='svar 0.12.0 — run Bash scripts and named steps
-Usage: svar [--as NAME] [--in DIR] [--again WORK] [--plan] [--brief] FILE [ARG ...]
+Usage: svar [--as NAME] [--in DIR] [--again WORK] [--plan|--graph] [--brief] FILE [ARG ...]
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -c COMMAND
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -s < COMMAND_FILE
        svar --argv-sha256 HEX ARGS ...   (hash the NUL-terminated arguments)
@@ -207,13 +222,14 @@ Script arguments are available to Bash blocks, sh and wsl.
   name = receiver | sh("command")     # | and ?| pipe its output
   name = receiver |* sh("command")    # |* and ?|* run once per nonempty line
   name = receiver | svar()            # run the statements another step wrote
+  name = receiver!.sh("command")      # !. and !| run only if the receiver failed
 The ? forms require a successful receiver. Use {name.out} for text or
 {name.path} for the file containing the full output.
 Calls: sh, wsl, py, node, read, say, write, svar.
 Annotations: @idem, @pure, @strict, @timeout, @expect, @reject, @verify,
-             @in and @serve. Use .again(N) on an @idem step to retry it.
+             @in, @serve, @hold(name) and @tx(group). .again(N) retries an @idem step.
 --in sets the working directory. --again resumes from a previous work directory.
---plan prints the execution plan. Use - as the file to read a script from stdin.
+--plan prints the plan, --graph draws it (Mermaid). Use - to read a script from stdin.
 --brief (or SVAR_BRIEF=1) leaves out the fields that repeat the defaults. A step
 that is not ok loses only actor, effect, wave, started, ended and allow. Output
 read by later steps that all ended ok is replaced by its path.
@@ -240,6 +256,9 @@ declare -A MSG_JA=(
   [parse_timeout_seconds]='@timeout の秒が読めない'
   [parse_annotation_alone]='印だけの行（%s 行目）の後に文が無い。次の行か同じ行に「名 = 呼び出し(…)」を書く'
   [parse_unknown_annotation]='知らない印「@%s」'
+  [parse_tx_twice]='@tx は一行に一つだけ'
+  [parse_tx_serve]='@serve の行に @tx は付けられない（起こしたままの物には確定するものが無い）'
+  [parse_staged_not_tx]='{%s.staged} は @tx の付いた write の行にだけ使える'
   [parse_reserved_name]='「_」は名前に使えない'
   [parse_duplicate_name]='「%s」は二度付けられない（記録を書き換えない）'
   [parse_expected_call]='呼び出しが要る所に「%s」がある'
@@ -335,6 +354,15 @@ declare -A MSG_JA=(
   [rt_reply_sent]='送ったまで（効いたかは分からない）: %s'
   [rt_reply_failed]='失敗した: %s'
   [rt_reply_skipped]='起こさなかった: %s'
+  [rt_reply_rescued]='失敗したが、拾い直した: %s'
+  [rt_rescued_item]='%s（「%s」が拾い直した）'
+  [rt_rescue_notfailed]='拾い直さなかった: 「%s」は失敗していない'
+  [rt_rescue_unknown]='拾い直さなかった: 「%s」は送ったまでで、効いたかもしれない（別の道で二度やることになる）'
+  [rt_tx_staged]='組「%s」に控えた（組の全部が ok の時だけ書く）'
+  [rt_tx_committed]='組「%s」が全部 ok だったので書いた'
+  [rt_tx_rolled_back]='書かなかった: 組「%s」の「%s」が ok ではなかった'
+  [rt_tx_commit_failed]='組「%s」を確定する途中で、書くのに失敗した'
+  [rt_tx_after_fail]='書かなかった: 組「%s」の確定が「%s」で止まった'
   [rt_reply_served]='起こしておいて、終わりに止めた: %s'
   [rt_reply_stale]='前の走りの結果のまま（上の行が走り直したので、まだ正しいかは分からない）: %s'
   [rt_stale_item]='%s（上の「%s」が走り直した）'
@@ -358,7 +386,7 @@ declare -A MSG_JA=(
   [bad_language]='SVAR_LANG「%s」は使えない。en か ja を指定してください。'
   [catalog_error]='svar: メッセージ %s [%s] が無いか、書式が違います'
   [help]='svar 0.12.0 — Bash の台本と名前つきの行を走らせる
-使い方: svar [--as 名前] [--in 道] [--again 置き場] [--plan] [--brief] 記術 [引数…]
+使い方: svar [--as 名前] [--in 道] [--again 置き場] [--plan|--graph] [--brief] 記術 [引数…]
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -c 命令
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -s < 命令ファイル
         svar --argv-sha256 指紋 引数…（各引数を NUL で終えて照合）
@@ -374,11 +402,12 @@ declare -A MSG_JA=(
   名 = 受け手 | sh("命令")     | と ?| で出力を標準入力へ
   名 = 受け手 |* sh("命令")    |* と ?|* で空でない行ごとに実行
   名 = 受け手 | svar()         ほかの行が書いた記術を、そのまま展開して走らせる
+  名 = 受け手!.sh("命令")      !. と !| は受け手が失敗した時だけ走る（拾い直し）
 ? の付く形は受け手の成功が条件です。{名.out} は文字、{名.path} は全文のファイルの道です。
 呼び出し: sh wsl py node read say write svar
-印: @idem @pure @strict @timeout @expect @reject @verify @in @serve
+印: @idem @pure @strict @timeout @expect @reject @verify @in @serve @hold(名) @tx(組)
 @idem の行では .again(回数) で再試行できます。
---in は作業の場所、--again は前の走りの置き場、--plan は計画の表示です。
+--in は作業の場所、--again は前の走りの置き場、--plan は計画、--graph はその図（Mermaid）です。
 --brief（SVAR_BRIEF=1）は既定と同じ字の欄を出しません。ok でない行から外すのは
 actor・effect・wave・started・ended・allow だけです。読んだ後ろの行が全部 ok なら、出力の代わりに全文の道を返します。
 記術の道を - にすると標準入力から読みます。
@@ -589,7 +618,7 @@ LIT=() DREAD=() READERS=()           # bash の塊に書かれた、埋まらな
 IDEMWHY=() PUREWHY=()                # 許しの印（@idem・@pure）の理由（rye-fences: 理由の無い許しは、外した柵と同じ）
 SUBPLAN=()                           # 中身の決まった svar の記術を、子の --plan で読んだ計画 / the child's plan of a fixed svar script
 IN=() BODY=() BRAW=() BLINES=() HASBODY=() EACH=() ISBASH=() BARR=() SVK=() SVA=() SVR=()   # 場所（@in）・write の中身（塊・一字も変えないか・行数・在るか）・一行ごと（|*）
-RE_INTERP="\\{([^${SP}{}.]+)\\.(out|err|state|code|path)\\}"
+RE_INTERP="\\{([^${SP}{}.]+)\\.(out|err|state|code|path|staged)\\}"
 RE_ACTOR="^As[${SP}]+(.+),[${SP}]*plz\\.?\$"
 RE_HELLO="^[Hh]ello,[${SP}]*[Ww]orld[.!]?\$"
 
@@ -628,7 +657,7 @@ refs_of() { # 文字の中の {名.欄} を名前のまま並べる（REFF は�
 parse_stmt() {
   local i=$N
   NAME[i]='' KIND[i]='' ARG[i]='' RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$LNO
-  ARAW[i]=0 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]=''
+  ARAW[i]=0 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]='' HOLD[i]='' TX[i]='' RESC[i]=0
   IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]='' SUBPLAN[i]=''
   local m c
   while [[ ${LINE:POS:1} == '@' ]]; do
@@ -645,6 +674,12 @@ parse_stmt() {
       expect) want '('; read_str EXPR[i]; want ')'; check_re "${EXPR[i]}" ;;
       reject) want '('; read_str REJ[i]; want ')'; check_re "${REJ[i]}" ;;
       verify) want '('; parse_call; VKIND[i]=$C_KIND VARG[i]=$C_ARG VRAW[i]=$C_VERB; want ')' ;;
+      # @hold(名, …) 同じ名を握る行は同時に走らない。* は全部を握る（一本だけで走る）
+      hold) want '('
+        while :; do read_ident m; skip_ws; HOLD[i]+=" $m"; [[ ${LINE:POS:1} == , ]] || break; ((POS++)); skip_ws; done
+        want ')' ;;
+      # @tx(組) 組の行が全部 ok になった時だけ、組の write を書く先へ置く
+      tx) want '('; [[ -z ${TX[i]} ]] || fail2_msg "$LNO" parse_tx_twice; read_ident m; skip_ws; TX[i]=$m; want ')' ;;
       *) fail2_msg "$LNO" parse_unknown_annotation "$m" ;;
     esac
   done
@@ -659,13 +694,19 @@ parse_stmt() {
     POS=$((after - ${#t})); parse_call
   else
     POS=$after
-    if [[ ${LINE:POS:2} == '?.' ]]; then COND[i]=1; ((POS += 2))
+    # 拾い直し（受け手!. / 受け手!|）: 名の字に ! は使えるので、受け手の名にくっついて読まれた ! を外す
+    if [[ $t == ?*'!' && ( ${LINE:POS:1} == '.' || ${LINE:POS:1} == '|' ) ]]; then t=${t%'!'} RESC[i]=1; fi
+    if ((RESC[i])) && [[ ${LINE:POS:1} == '.' ]]; then ((POS++))
+    elif ((RESC[i])); then PIPE[i]=1; ((POS++)); skip_ws
+    elif [[ ${LINE:POS:2} == '?.' ]]; then COND[i]=1; ((POS += 2))
     elif [[ ${LINE:POS:1} == '.' ]]; then ((POS++))
     else
       skip_ws
-      # 長い方から読む（?|* → ?| → |* → |）
+      # 長い方から読む（?|* → ?| → !| → !. → |* → |）
       if [[ ${LINE:POS:3} == '?|*' ]]; then COND[i]=1 EACH[i]=1; ((POS += 3))
       elif [[ ${LINE:POS:2} == '?|' ]]; then COND[i]=1 PIPE[i]=1; ((POS += 2))
+      elif [[ ${LINE:POS:2} == '!|' ]]; then RESC[i]=1 PIPE[i]=1; ((POS += 2))
+      elif [[ ${LINE:POS:2} == '!.' ]]; then RESC[i]=1; ((POS += 2))
       elif [[ ${LINE:POS:2} == '|*' ]]; then EACH[i]=1; ((POS += 2))
       elif [[ ${LINE:POS:1} == '|' ]]; then PIPE[i]=1; ((POS++))
       else fail2_msg "$LNO" parse_expected_call "${LINE:POS:1}"; fi
@@ -702,6 +743,7 @@ parse_stmt() {
     if [[ ${SVK[i]} != read ]] && empty_cmd "${SVK[i]}" "${SVA[i]}"; then
       fail2_msg "$LNO" parse_serve_empty_check
     fi
+    [[ -n ${TX[i]} ]] && fail2_msg "$LNO" parse_tx_serve
   fi
   if ((PIPE[i])) && [[ $C_KIND == say || $C_KIND == read ]]; then fail2_msg "$LNO" parse_pipe_call; fi
   if ((STRICT[i])) && [[ $C_KIND != sh && $C_KIND != wsl ]]; then fail2_msg "$LNO" parse_strict_call; fi
@@ -744,9 +786,11 @@ parse_stmt() {
       if [[ $r == _ ]]; then
         ((RECV[i] >= 0)) || fail2_msg "$LNO" parse_missing_receiver
         [[ ${REFF[k]} == out || ${REFF[k]} == path ]] && reads+=("${RECV[i]}")
+        [[ ${REFF[k]} == staged ]] && staged_ok "${RECV[i]}"
         continue
       fi
       [[ -n ${IDX[$r]+x} ]] || fail2_msg "$LNO" parse_undefined_name "$r"
+      [[ ${REFF[k]} == staged ]] && staged_ok "${IDX[$r]}"
       deps+=("${IDX[$r]}")
       [[ ${REFF[k]} == out || ${REFF[k]} == path ]] && reads+=("${IDX[$r]}")
     done
@@ -762,6 +806,7 @@ parse_stmt() {
       r=${REFS[k]}
       [[ $r == _ ]] && continue
       [[ -n ${IDX[$r]+x} ]] || fail2_msg "$LNO" parse_undefined_name "$r"
+      [[ ${REFF[k]} == staged ]] && staged_ok "${IDX[$r]}"
       deps+=("${IDX[$r]}")
       [[ ${REFF[k]} == out || ${REFF[k]} == path ]] && reads+=("${IDX[$r]}")
     done
@@ -778,6 +823,8 @@ parse_stmt() {
   WAVE[i]=$w NAME[i]=$nm IDX[$nm]=$i
   ((N++))
 }
+# staged_ok 行 — {名.staged} は、@tx の付いた write の行の控え（まだ書く先に置いていない中身）だけを指す
+staged_ok() { [[ ${KIND[$1]} == write && -n ${TX[$1]} ]] || fail2_msg "$LNO" parse_staged_not_tx "${NAME[$1]}"; }
 # svar_check 行 — 子の svar に --plan で読ませる。断られたら、その訳（子の行番号と文）を添えて親も止まる
 # svar_check LINE — let a child Svar read the script with --plan; if it refuses, stop here with its line and reason
 svar_check() {
@@ -801,7 +848,7 @@ svar_check() {
 # どれも = の前後に空白が要る（name=value は bash の代入）。この形の行は、bash としては構文エラーか、まず書かない行
 CALLS='sh|wsl|linux|py|python|node|js|svar|展開|read|読む|say|声|write|書く'
 ID="[^${SP}().?=,\"@{}<>|]+"
-OPS='\?\|\*|\?\||\|\*|\||\?\.|\.'
+OPS='\?\|\*|\?\||!\||!\.|\|\*|\||\?\.|\.'
 B1="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*\\("
 B2="${ID}[${SP}]+=[${SP}]+(${CALLS})[${SP}]*<<"
 B3="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*(${OPS})[${SP}]*${ID}[${SP}]*\\("
@@ -816,7 +863,7 @@ is_stmt() { [[ $1 =~ $RE_ST || $1 =~ $RE_STA ]]; }
 # An annotation-only line (such as @timeout(60) with no statement on it) attaches to the next statement (0.13.0).
 # Only a known mark name, or @name(something) - always a syntax error in bash - is read as one, so bash functions
 # named @notice, and their definitions @notice() { ... }, stay plain bash
-RE_ANNO_ONLY="^@(idem|pure|strict|in|serve|timeout|expect|reject|verify)([${SP}(]|\$)|^@[a-z_]+\\([^)]"
+RE_ANNO_ONLY="^@(idem|pure|strict|in|serve|timeout|expect|reject|verify|hold|tx)([${SP}(]|\$)|^@[a-z_]+\\([^)]"
 # bare_complete — 続いている素の bash が、文として閉じているか（引用・複合文・ヒアドキュメント・行末の \ の途中でないか）。
 # 途中なら、svar の文に見える行も bash の字（ヒアドキュメントの中身など）として、その塊へ続ける
 bare_complete() {
@@ -835,7 +882,7 @@ flush_bare() {
   empty_cmd sh "$body" && return 0
   [[ -z ${IDX["bash:$l0"]+x} ]] || fail2_msg "$l0" parse_duplicate_name "bash:$l0"
   NAME[i]="bash:$l0" KIND[i]=sh ARG[i]=$body RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$l0
-  ARAW[i]=1 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]=''
+  ARAW[i]=1 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]='' HOLD[i]='' TX[i]='' RESC[i]=0
   IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=1 BARR[i]=$LASTBARE DEPS[i]='' DREAD[i]='' SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]=''
   # 名乗りの無いファイルは丸ごと一つの塊で、上で付いた名前が無いので、何も控えない
   literal_refs "$i" "$body" "$l0"
@@ -937,6 +984,9 @@ interp() { # interp 結果の変数 文字 自分 受け手 [読む側の種類]
     if [[ $f == path ]]; then
       # 値を命令の字へ埋めずに、切る前の全文が入ったファイルの道を渡す（読む側から開ける形で）
       path_for "${5:-sh}" "$W/$j.out" v
+    elif [[ $f == staged ]]; then
+      # @tx の write の控え。組の中の行が、書く先へ置く前の中身を読む
+      path_for "${5:-sh}" "$W/$j.stg" v
     else
       v=''; [[ -f $W/$j.$f ]] && v=$(<"$W/$j.$f")
       # 末尾の改行と CR は、どの機体でも同じに外す（Git Bash の $(…) は CR LF の CR も外し、Linux は残す。台帳 #14）
@@ -1118,9 +1168,10 @@ judge_svar() {
     if [[ $rc == 2 && -n $nt ]]; then msg rt_expand_refused "$ln" "$nt"; JST=err JREASON=$MSG; return; fi
     msg rt_expand_lost "$rc"; JST=err JREASON=$MSG; return
   fi
-  read -r t ok er un sk <"$P.x/.counts"
+  local rs=0
+  read -r t ok er un sk rs <"$P.x/.counts"
   jset wj "$P.x"
-  put "$i" expanded "{\"lines\":$t,\"ok\":$ok,\"err\":$er,\"unknown\":$un,\"skipped\":$sk,\"work\":$wj}"
+  put "$i" expanded "{\"lines\":$t,\"ok\":$ok,\"err\":$er,\"unknown\":$un,\"skipped\":$sk,\"rescued\":${rs:-0},\"work\":$wj}"
   if ((er)); then msg rt_expand_failed "$t" "$er"; JST=err JREASON=$MSG
   elif ((un)); then msg rt_expand_unknown "$t" "$un"; JST=unknown JREASON=$MSG
   elif [[ $rc != 0 ]]; then msg rt_exit_code "$rc"; JST=err JREASON=$MSG
@@ -1447,13 +1498,23 @@ exec_line() {
   local g='?.' inp=/dev/null
   ((PIPE[i])) && g='?|'; ((EACH[i])) && g='?|*'
   ((PIPE[i])) && inp=$W/$r.out
+  # 拾い直しの !| は、受け手の標準エラー（失敗の文脈）を受け取る
+  ((PIPE[i] && RESC[i])) && inp=$W/$r.err
   # 同じ仕事かを後で比べるための写し（--again）。記術の字と、起こした場所と、渡した引数
   { printf '%s\0' "${NAME[i]}" "${KIND[i]}" "${ARG[i]}" "${BODY[i]}" "${BLINES[i]}" "${IN[i]}" "$SVAR_IN" "$PWD" \
       "${EXPR[i]}" "${REJ[i]}" "${STRICT[i]}" "${TMO[i]}" "${VKIND[i]}" "${VARG[i]}" "${PIPE[i]}" "${EACH[i]}" "${COND[i]}" "${IDEM[i]}" \
       "${AGAIN[i]}" "${ARAW[i]}" "${VRAW[i]}" "${BRAW[i]}" "${HASBODY[i]}" "${PURE[i]}" "${SVK[i]}" "${SVA[i]}" "${SVR[i]}" \
-      "${#SARGS[@]}" "${SARGS[@]}"
+      "${RESC[i]}" "${TX[i]}" "${#SARGS[@]}" "${SARGS[@]}"
     for d in ${DEPS[i]}; do printf '%s\0' "${NAME[d]}"; done; } >"$P.tpl"
   put "$i" name "${NAME[i]}"
+  if ((RESC[i])); then
+    # 拾い直すのは、失敗と決まった受け手だけ。送ったまで（unknown）は効いたかもしれないので、別の道で二度やらない
+    case $(<"$W/$r.state") in
+      err) ;;
+      unknown) msg rt_rescue_unknown "${NAME[r]}"; st=skipped reason=$MSG ;;
+      *) msg rt_rescue_notfailed "${NAME[r]}"; st=skipped reason=$MSG ;;
+    esac
+  fi
   if ((COND[i])) && [[ $(<"$W/$r.state") != ok ]]; then
     msg rt_guard_skip "${NAME[r]}" "$g"; st=skipped reason=$MSG
   fi
@@ -1482,6 +1543,8 @@ exec_line() {
       if ((BLINES[i])); then printf '%s\n' "$b" >"$P.body"; else : >"$P.body"; fi
       inp=$P.body
     fi
+    # 組（@tx）の write は、書く中身を控えへ写す（{名.staged} で組の中から読み、組が決まった時に書く先へ置く）
+    [[ ${KIND[i]} == write && -n ${TX[i]} ]] && cat <"$inp" >"$P.stg"
     AST='' AREASON=''
     [[ -n $AGAIN_FROM ]] && again_line "$i" "$dir" "$cmd" "$inp"
     if [[ -n $AST ]]; then
@@ -1492,6 +1555,17 @@ exec_line() {
       run_each "$i" "$cmd" "$dir"; st=$EST reason=$EREASON tries=$(<"$P.tries")
       if [[ $st == ok && -n ${VKIND[i]} ]] && ! run_verify "$i" "$dir"; then
         msg rt_unverified; st=unknown reason=$MSG
+      fi
+    elif [[ ${KIND[i]} == write && -n ${TX[i]} ]]; then
+      # 組の中の write は、ここでは書く先に触らない。組の行が全部終わった時に tx_settle が決める
+      local sg sz; tries=1; put "$i" target "$cmd"
+      if [[ -f $P.stg ]]; then
+        sg=$(sha256sum <"$P.stg"); sz=$(wc -c <"$P.stg")
+        printf '{"bytes":%s,"sha256":"%s","staged":true}' "$((sz))" "${sg%% *}" >"$P.wrote"
+        printf '%s\n' "$cmd" >"$P.out"; : >"$P.err"; put "$i" code 0; : >"$P.pending"
+        msg rt_tx_staged "${TX[i]}"; st=ok reason=$MSG
+      else
+        : >"$P.out"; : >"$P.err"; put "$i" code ''; msg rt_line_lost; st=err reason=$MSG
       fi
     else
       while :; do
@@ -1674,6 +1748,45 @@ emit() {
     "$(<"$W/$i.t0")" "$(<"$W/$i.t1")" "$extra"
 }
 
+# gq 変数 文字 — Mermaid の引用の中に置ける形にする（" < > は字の参照へ）
+gq() { local _g=$2; _g=${_g//\"/#quot;}; _g=${_g//</#lt;}; _g=${_g//>/#gt;}; printf -v "$1" '%s' "$_g"; }
+# do_graph — 同じ木を Mermaid の図として読む（走らせない）。辺は待つ相手。字は受け手の演算子（. ?. | ?| |* ?|* !. !|）、
+# 欄を読んだだけの相手は {}、素の bash の塊が守る書いた順は点線。@tx の組は囲み、@hold は節の字に出す
+# do_graph - the same tree, read as a Mermaid flowchart (nothing runs). Edges are what a line waits for
+do_graph() {
+  local i d op t lb
+  local -A TG=() seen=()
+  printf 'flowchart TD\n'
+  for ((i = 0; i < N; i++)); do
+    gq t "$NS${NAME[i]}"; lb="$t<br/>${KIND[i]}"
+    if [[ -n ${HOLD[i]} ]]; then gq t "${HOLD[i]# }"; lb+="<br/>@hold(${t// /, })"; fi
+    printf '  L%s["%s"]\n' "$i" "$lb"
+    [[ -n ${TX[i]} ]] && TG[${TX[i]}]+=" L$i"
+  done
+  for ((i = 0; i < N; i++)); do
+    seen=()
+    if ((RECV[i] >= 0)); then
+      op='.'
+      ((PIPE[i])) && op='|'
+      ((EACH[i])) && op='|*'
+      ((COND[i])) && op="?$op"
+      ((RESC[i])) && { op='!.'; ((PIPE[i])) && op='!|'; }
+      gq op "$op"
+      printf '  L%s -- "%s" --> L%s\n' "${RECV[i]}" "$op" "$i"; seen[${RECV[i]}]=1
+    fi
+    for d in ${DEPS[i]}; do
+      [[ -n ${seen[$d]-} ]] && continue
+      seen[$d]=1; printf '  L%s -- "{}" --> L%s\n' "$d" "$i"
+    done
+    if ((ISBASH[i] && i > 0)); then printf '  L%s -.-> L%s\n' "$((i - 1))" "$i"
+    elif ((BARR[i] >= 0)) && [[ -z ${seen[${BARR[i]}]-} ]]; then printf '  L%s -.-> L%s\n' "${BARR[i]}" "$i"; fi
+  done
+  local g n=0
+  for g in "${!TG[@]}"; do
+    gq t "$g"
+    printf '  subgraph tx%s["@tx(%s)"]\n   %s\n  end\n' "$((n++))" "$t" "${TG[$g]}"
+  done
+}
 do_plan() {
   local i d ws n ef out a s
   jset a "$ACTOR"; jset s "$SHEBANG"
@@ -1688,6 +1801,13 @@ do_plan() {
     if [[ -n ${IN[i]} ]]; then local ij; jset ij "${IN[i]}"; sj+=",\"in\":$ij"; fi
     ((ISBASH[i])) && sj+=",\"bash\":true"
     [[ -n ${SVK[i]} ]] && sj+=",\"serve\":true"
+    ((RESC[i])) && sj+=",\"rescue\":true"
+    if [[ -n ${TX[i]} ]]; then local tj; jset tj "${TX[i]}"; sj+=",\"tx\":$tj"; fi
+    if [[ -n ${HOLD[i]} ]]; then
+      local hs h hj='' ; read -ra hs <<<"${HOLD[i]}"
+      for h in "${hs[@]}"; do local hq; jset hq "$h"; hj+="$hq,"; done
+      sj+=",\"hold\":[${hj%,}]"
+    fi
     if [[ ${KIND[i]} == svar ]]; then
       # 中身の決まった記術は子の計画を入れ子で出す。パイプや {名.欄} で決まる記術は、走る時に決まる
       # A fixed script shows the child's plan, nested. A script that comes from a pipe or {name...} is decided at run time
@@ -1702,10 +1822,66 @@ do_plan() {
   printf ']}}\n'
 }
 
+# 資源（@hold）: HELD[名]=握っている行、ALONE=* を握って一本だけで走っている行。do_run の局所を読む
+hold_free() {
+  local -a hs; local h
+  read -ra hs <<<"${HOLD[$1]}"
+  ((ALONE >= 0)) && return 1
+  for h in "${hs[@]}"; do
+    if [[ $h == '*' ]]; then ((running == 0)) || return 1; else [[ -z ${HELD[$h]+x} ]] || return 1; fi
+  done
+  return 0
+}
+hold_take() {
+  local -a hs; local h
+  read -ra hs <<<"${HOLD[$1]}"
+  for h in "${hs[@]}"; do if [[ $h == '*' ]]; then ALONE=$1; else HELD[$h]=$1; fi; done
+}
+hold_drop() {
+  local -a hs; local h
+  ((ALONE == $1)) && ALONE=-1
+  read -ra hs <<<"${HOLD[$1]}"
+  for h in "${hs[@]}"; do [[ $h != '*' && ${HELD[$h]-} == "$1" ]] && unset "HELD[$h]"; done
+  return 0
+}
+# tx_settle — 組（@tx）の行が全部終わったら決める。全部 ok なら控えた write を書いた順に書く先へ置き、
+# 一つでも ok でなければ一つも書かない。置く途中で失敗したら、その後ろは書かない（どこで止まったかを名指す）
+tx_settle() {
+  local g i bad stop dir st
+  for g in "${!TXMEM[@]}"; do
+    [[ -n ${TXRES[$g]-} ]] && continue
+    for i in ${TXMEM[$g]}; do ((DONE[i])) || continue 2; done
+    bad='' stop=''
+    for i in ${TXMEM[$g]}; do st=$(<"$W/$i.state"); [[ $st == ok ]] || { bad=${NAME[i]}; break; }; done
+    for i in ${TXMEM[$g]}; do
+      [[ -f $W/$i.pending ]] || continue
+      rm -f -- "$W/$i.pending"
+      if [[ -n $bad || -n $stop ]]; then
+        rm -f -- "$W/$i.wrote"
+        if [[ -n $bad ]]; then msg rt_tx_rolled_back "$g" "$bad"; else msg rt_tx_after_fail "$g" "$stop"; fi
+        put "$i" state skipped; put "$i" reason "$MSG"; put "$i" code ''; : >"$W/$i.out"
+        continue
+      fi
+      dir=''; [[ -f $W/$i.cwd ]] && dir=$(<"$W/$i.cwd")
+      run_call write "$(<"$W/$i.target")" "$W/$i" "${NAME[i]}" '' "$W/$i.stg" 0 "$dir"
+      if [[ $(<"$W/$i.code") != 0 ]]; then
+        msg rt_tx_commit_failed "$g"; put "$i" state err; put "$i" reason "$MSG"; stop=${NAME[i]}; continue
+      fi
+      put "$i" verified true
+      if [[ -n ${VKIND[i]} ]] && ! run_verify "$i" "$dir"; then
+        msg rt_unverified; put "$i" state unknown; put "$i" reason "$MSG"; stop=${NAME[i]}; continue
+      fi
+      msg rt_tx_committed "$g"; put "$i" reason "$MSG"
+    done
+    TXRES[$g]=1
+  done
+}
 # ready_line 行 — 待つ相手が全部終わったか（塊は上の全部、塊の後ろの行はその塊も）。do_run の DONE と DP を読む
 ready_line() {
   local i=$1 d
   for d in ${DEPS[i]}; do ((DONE[d])) || return 1; done
+  # 組（@tx）の行を読む外の行は、組が決まる（書くか書かないか）まで待つ。組の中の行どうしは待たない
+  for d in ${DEPS[i]}; do [[ -z ${TX[d]} || ${TX[d]} == "${TX[i]}" || -n ${TXRES[${TX[d]}]-} ]] || return 1; done
   if ((ISBASH[i])); then ((DP >= i)) || return 1
   elif ((BARR[i] >= 0)); then ((DONE[BARR[i]])) || return 1
   fi
@@ -1731,8 +1907,10 @@ do_run() {
   # 声は前と同じ順（波の順、同じ波の中は書いた順）で、その波の行が全部終わった所で出す
   local maxw=0 w i d running=0 nextw=0 low=0 fin=0 got DP=0 TLOW=0
   local -a WL=() STARTED=() DONE=() PIDOF=() TRIG=() AGW=()
+  local -A HELD=() TXMEM=() TXRES=(); local ALONE=-1
   for ((i = 0; i < N; i++)); do
     STARTED[i]=0 DONE[i]=0 READERS[i]='' TRIG[i]=0 AGW[i]=0
+    [[ -n ${TX[i]} ]] && TXMEM[${TX[i]}]+=" $i"
     # --again の時だけ: 外へ効きうる行（読むだけでも @serve でもない行）と、上のそれを待ってから使い回しを決める行
     [[ -n $AGAIN_FROM && -z $PURE_ORIG ]] || continue
     [[ -z ${SVK[i]} && ${KIND[i]} != say && ${KIND[i]} != read ]] && ((!PURE[i])) && TRIG[i]=1
@@ -1748,8 +1926,11 @@ do_run() {
     for ((i = low; i < N && running < SVAR_PAR; i++)); do
       ((STARTED[i])) && continue
       ready_line "$i" || continue
+      # 資源（@hold）を握れなければ待つ。* を待つ行の後ろは起こさない（一本だけで走る番を、後ろの行に奪わせない）
+      if ! hold_free "$i"; then [[ " ${HOLD[i]} " == *' * '* ]] && break; continue; fi
       exec_line "$i" &
       PIDOF[i]=$! STARTED[i]=1; ((running++))
+      hold_take "$i"
     done
     while ((low < N && STARTED[low])); do ((low++)); done
     if ((running == 0)); then
@@ -1760,26 +1941,27 @@ do_run() {
       while :; do
         for ((i = DP; i < N; i++)); do
           ((STARTED[i] && !DONE[i])) || continue
-          [[ -f $W/$i.done ]] && { DONE[i]=1; ((running--, fin++, got++)); }
+          [[ -f $W/$i.done ]] && { DONE[i]=1; hold_drop "$i"; ((running--, fin++, got++)); }
         done
         ((got)) && break
         wait -n 2>/dev/null
         for ((i = DP; i < N; i++)); do
           ((STARTED[i] && !DONE[i])) || continue
-          [[ -f $W/$i.done ]] && { DONE[i]=1; ((running--, fin++, got++)); continue; }
+          [[ -f $W/$i.done ]] && { DONE[i]=1; hold_drop "$i"; ((running--, fin++, got++)); continue; }
           # 終わった印が無いまま居なくなった行は、結果を残さずに終わった。印を見てから生死を見るまでの間に
           # 印を書いて終わった行もあるので、居なくなったと分かった後で印をもう一度見る（印は終わる前に書く）
           kill -0 "${PIDOF[i]}" 2>/dev/null && continue
           [[ -f $W/$i.done ]] || line_lost "$i"
-          DONE[i]=1; ((running--, fin++, got++))
+          DONE[i]=1; hold_drop "$i"; ((running--, fin++, got++))
         done
         ((got)) && break
       done
     fi
     while ((DP < N && DONE[DP])); do ((DP++)); done
+    tx_settle
     check_msg_error
     while ((nextw <= maxw)); do
-      for i in ${WL[nextw]-}; do ((DONE[i])) || break 2; done
+      for i in ${WL[nextw]-}; do ((DONE[i])) || break 2; [[ -z ${TX[i]} || -n ${TXRES[${TX[i]}]-} ]] || break 2; done
       # 軽い返りは、その行の出力を読む行も終わってから出す（読んだ行が全部 ok の時だけ出力を隠すため）
       if ((SVAR_BRIEF)); then for i in ${WL[nextw]-}; do for d in ${READERS[i]-}; do ((DONE[d])) || break 3; done; done; fi
       for i in ${WL[nextw]-}; do emit "$i"; done
@@ -1792,8 +1974,14 @@ do_run() {
   stop_services
   check_msg_error
   # 返事: 言ってよい事を状態ごとに分ける。前の走りの結果を使った行は、今回の観測と混ぜない
-  local done_=() noisy=() kept=() sent=() stale=() failed=() skipped=() served=() lines=() lits=() st txt k a s lj='' nl='' c x
-  local cok=0 cerr=0 cun=0 csk=0
+  local done_=() noisy=() kept=() sent=() stale=() failed=() skipped=() served=() rescued=() lines=() lits=() st txt k a s lj='' nl='' c x
+  local cok=0 cerr=0 cun=0 csk=0 cres=0
+  # 拾い直し: 失敗した行のうち、それを受け手にした !. / !| の行が ok で終わった物（失敗は記録に残し、返事で名指す）
+  local -a RESCUER=()
+  for ((i = 0; i < N; i++)); do
+    ((RESC[i])) || continue
+    [[ $(<"$W/$i.state") == ok && -z ${RESCUER[RECV[i]]-} ]] && RESCUER[RECV[i]]=$NS${NAME[i]}
+  done
   for ((i = 0; i < N; i++)); do
     # 展開した行は、子の行を先に並べる（子が分けたまま。名前には「この行の名/」が付いている）
     # An expanded line lists its child's lines first, grouped as the child grouped them, already prefixed
@@ -1802,6 +1990,7 @@ do_run() {
         case $c in
           done) done_+=("$x") ;; noisy) noisy+=("$x") ;; kept) kept+=("$x") ;; sent) sent+=("$x") ;;
           stale) stale+=("$x") ;; failed) failed+=("$x") ;; skipped) skipped+=("$x") ;; served) served+=("$x") ;;
+          rescued) rescued+=("$x") ;;
           literal) lits+=("$x") ;;
         esac
       done <"$W/$i.x/.groups"
@@ -1815,7 +2004,8 @@ do_run() {
           else done_+=("$NS${NAME[i]}"); fi ;;
       # 前の結果のままの行は、どの行が走り直したせいかを名前で添える（関係の無さそうな行が unknown になった訳を、一目で読めるように）
       unknown) ((cun++)); if [[ -f $W/$i.stale ]]; then msg rt_stale_item "$NS${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG"); else sent+=("$NS${NAME[i]}"); fi ;;
-      err) ((cerr++)); failed+=("$NS${NAME[i]}") ;; *) ((csk++)); skipped+=("$NS${NAME[i]}") ;;
+      err) if [[ -n ${RESCUER[i]-} ]]; then ((cres++)); msg rt_rescued_item "$NS${NAME[i]}" "${RESCUER[i]}"; rescued+=("$MSG")
+           else ((cerr++)); failed+=("$NS${NAME[i]}"); fi ;; *) ((csk++)); skipped+=("$NS${NAME[i]}") ;;
     esac
     [[ -f $W/$i.stopped ]] && served+=("$NS${NAME[i]}")
     jset k "$NS${NAME[i]}"; lj+="$k:\"$st\","; nl+="$NS${NAME[i]}"$'\t'"$st"$'\n'
@@ -1832,6 +2022,7 @@ do_run() {
   ((${#sent[@]})) && { join txt "${sent[@]}"; msg rt_reply_sent "$txt"; lines+=("$MSG"); }
   ((${#stale[@]})) && { join txt "${stale[@]}"; msg rt_reply_stale "$txt"; lines+=("$MSG"); }
   ((${#failed[@]})) && { join txt "${failed[@]}"; msg rt_reply_failed "$txt"; lines+=("$MSG"); }
+  ((${#rescued[@]})) && { join txt "${rescued[@]}"; msg rt_reply_rescued "$txt"; lines+=("$MSG"); }
   ((${#skipped[@]})) && { join txt "${skipped[@]}"; msg rt_reply_skipped "$txt"; lines+=("$MSG"); }
   ((${#served[@]})) && { join txt "${served[@]}"; msg rt_reply_served "$txt"; lines+=("$MSG"); }
   local ln rf
@@ -1847,7 +2038,7 @@ do_run() {
   if ((SUBDEPTH)); then
     # 親の svar の行が読む記録: 自分の行の数（状態ごと）・返事の文・分け方・名前ごとの状態
     # Records for the parent's svar line: own lines by state, the reply text, the groups, and every name's state
-    printf '%s %s %s %s %s\n' "$N" "$cok" "$cerr" "$cun" "$csk" >"$W/.counts"
+    printf '%s %s %s %s %s %s\n' "$N" "$cok" "$cerr" "$cun" "$csk" "$cres" >"$W/.counts"
     printf '%s' "$txt" >"$W/.reply"
     printf '%s' "$nl" >"$W/.lines"
     { for x in "${done_[@]}"; do printf 'done\t%s\n' "$x"; done
@@ -1858,6 +2049,7 @@ do_run() {
       for x in "${failed[@]}"; do printf 'failed\t%s\n' "$x"; done
       for x in "${skipped[@]}"; do printf 'skipped\t%s\n' "$x"; done
       for x in "${served[@]}"; do printf 'served\t%s\n' "$x"; done
+      for x in "${rescued[@]}"; do printf 'rescued\t%s\n' "$x"; done
       for x in "${lits[@]}"; do printf 'literal\t%s\n' "$x"; done; } >"$W/.groups"
   fi
   jset txt "$txt"; jset a "$ACTOR"; jset s "$SHEBANG"; local wj; jset wj "$W"
@@ -1958,7 +2150,7 @@ one_line() {
   empty_cmd "$kind" "$cmd" && fail2_msg 0 rt_empty_command
   msg rt_command
   N=1 RAW=1 NAME[0]=$MSG KIND[0]=$kind ARG[0]=$cmd RECV[0]=-1 COND[0]=0 AGAIN[0]=0 IDEM[0]=0 PURE[0]=0
-  ARAW[0]=0 VRAW[0]=0 PIPE[0]=0 STRICT[0]=0 IDEMWHY[0]='' PUREWHY[0]='' LIT[0]=''
+  ARAW[0]=0 VRAW[0]=0 PIPE[0]=0 STRICT[0]=0 IDEMWHY[0]='' PUREWHY[0]='' LIT[0]='' HOLD[0]='' TX[0]='' RESC[0]=0
   IN[0]='' BODY[0]='' BRAW[0]=0 BLINES[0]=0 HASBODY[0]=0 EACH[0]=0 ISBASH[0]=0 BARR[0]=-1 SVK[0]='' SVA[0]='' SVR[0]=0
   EXPR[0]=${EXPR[0]:-} REJ[0]=${REJ[0]:-} TMO[0]=${TMO[0]:-} VKIND[0]='' VARG[0]='' DEPS[0]='' DREAD[0]='' WAVE[0]=0 SRCL[0]=0
   IDX[${NAME[0]}]=0
@@ -2024,6 +2216,7 @@ main() {
         one_line "$@" ;;
       --argv-sha256) RECV_JSON="{\"args\":$#}"; refuse rt_argv_misplaced ;;
       --plan) want_plan=1; ((n++)) ;;
+      --graph) want_plan=2; ((n++)) ;;
       --brief) SVAR_BRIEF=1; ((n++)) ;;
       --as|--again|--in|--again-stale)
         ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
@@ -2049,6 +2242,7 @@ main() {
   check_in
   load "$script"
   ((SUBDEPTH && N > SVAR_EXPAND_MAX)) && fail2_msg 0 rt_expand_max "$N" "$SVAR_EXPAND_MAX"
+  if ((want_plan == 2)); then do_graph; exit 0; fi
   if ((want_plan)); then do_plan; exit 0; fi
   ((HUMAN)) && human_check
   do_run

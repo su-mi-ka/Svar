@@ -1,0 +1,125 @@
+# Composition borrowed from berylx (0.14.0): resources (@hold), rescue (!. and !|), transactions (@tx), and --graph.
+# Sourced by test.sh after its helper definitions. Messages are checked in Japanese (SVAR_LANG=ja in test.sh).
+# ベリルクスから借りた組み立て（0.14.0）の柵: 資源（@hold）・拾い直し（!. と !|）・組の確定（@tx）・図（--graph）。test.sh から読む。
+_cw=$PWD
+mkdir -p "$T/compose" && cd "$T/compose" || exit 2
+nth() { sed -n "${2}p" "$1" | tr -d '\r'; }   # nth ファイル 行番号
+pos() { grep -n -x -- "$2" "$1" | head -1 | cut -d: -f1; }  # pos ファイル 字 — その字の行が何行目か
+
+# --- 拾い直し: 失敗と決まった受け手だけを、失敗の文脈ごと受け取って別の道へ回す ---
+run c_rescue <<'E'
+As t, plz.
+a = sh("echo boom >&2; exit 3")
+r = a!.sh("echo got {_.code} {_.err}")
+p = a !| sh("cat")
+q = a !. sh("echo spaced")
+b = sh("true")
+n = b!.sh("echo never")
+E
+ok rescue_runs '((RC == 0)) && field r "\"out\":\"got 3 boom\"" && field r "\"state\":\"ok\""'
+ok rescue_pipe_err 'field p "\"out\":\"boom\""'
+ok rescue_spaced 'field q "\"out\":\"spaced\""'
+ok rescue_keeps_failure 'field a "\"state\":\"err\"" && has "\"a\":\"err\"" && has "失敗したが、拾い直した: a（「r」が拾い直した）" && ! has "失敗した: a"'
+ok rescue_not_failed 'field n "\"state\":\"skipped\"" && field n "拾い直さなかった: 「b」は失敗していない"'
+run c_rescue_unknown <<'E'
+As t, plz.
+@verify(sh("false"))
+u = sh("true")
+ru = u!.sh("echo picked")
+E
+ok rescue_not_unknown '((RC == 3)) && field ru "\"state\":\"skipped\"" && field ru "送ったまで" && ! has picked'
+run c_rescue_fails <<'E'
+As t, plz.
+a2 = sh("exit 2")
+r2 = a2!.sh("exit 5")
+E
+ok rescue_also_fails '((RC == 1)) && has "失敗した: a2、r2" && ! has "拾い直した:"'
+OUT=$(bash "$SVAR" --plan "$T/c_rescue.svar"); RC=$?
+ok rescue_plan '((RC == 0)) && has "\"name\":\"r\",\"call\":\"sh\",\"wave\":1,\"waits\":[\"a\"],\"effect\":\"外へ効くかもしれない\",\"rescue\":true"'
+
+# --- 資源: 同じ名を握った行は同時に走らない。* は一本だけで走り、走り出すまで後ろの行も起こさない ---
+run c_hold <<'E'
+As t, plz.
+@hold(g)
+x = sh("echo s-x >> hold.log; sleep 0.5; echo e-x >> hold.log")
+@hold(g, other)
+y = sh("echo s-y >> hold.log; sleep 0.5; echo e-y >> hold.log")
+E
+ok hold_serial '((RC == 0)) && f=$(nth hold.log 1) && [[ $f == s-? && $(nth hold.log 2) == "e-${f#s-}" && $(nth hold.log 3) == s-? ]]'
+run c_alone <<'E'
+As t, plz.
+o1 = sh("echo s-o1 >> alone.log; sleep 0.5; echo e-o1 >> alone.log")
+@hold(*)
+m = sh("echo s-m >> alone.log; sleep 0.5; echo e-m >> alone.log")
+o2 = sh("echo s-o2 >> alone.log; sleep 0.5; echo e-o2 >> alone.log")
+E
+ok hold_alone '((RC == 0)) && (($(pos alone.log e-m) == $(pos alone.log s-m) + 1)) && (($(pos alone.log s-m) == $(pos alone.log e-o1) + 1))'
+ok hold_alone_first '(($(pos alone.log s-m) < $(pos alone.log s-o2)))'
+OUT=$(bash "$SVAR" --plan "$T/c_hold.svar"); RC=$?
+ok hold_plan '((RC == 0)) && has "\"hold\":[\"g\"]" && has "\"hold\":[\"g\",\"other\"]"'
+
+# --- 組の確定: 組の行が全部 ok の時だけ write を書く先へ置く。一つでも ok でなければ一つも書かない ---
+run c_tx <<'E'
+As t, plz.
+@tx(cfg)
+w = write("out/a.txt") <<'END'
+hello
+END
+@tx(cfg)
+chk = sh("sleep 0.5; grep -q hello {w.staged} && test ! -e out/a.txt")
+after = w.sh("cat out/a.txt")
+cat out/a.txt
+E
+ok tx_commit '((RC == 0)) && [[ $(cat out/a.txt) == hello ]] && field w "組「cfg」が全部 ok だったので書いた" && field w "\"verified\":true"'
+ok tx_staged_read 'field chk "\"state\":\"ok\""'
+ok tx_outside_waits 'field after "\"out\":\"hello\""'
+ok tx_bash_waits 'field bash:9 "\"out\":\"hello\""'
+run c_tx_fail <<'E'
+As t, plz.
+@tx(cfg)
+w1 = write("out/b.txt") <<'END'
+one
+END
+@tx(cfg)
+w2 = write("out/c.txt") <<'END'
+two
+END
+@tx(cfg)
+chk = sh("sleep 0.3; exit 1")
+af = w1?.sh("cat out/b.txt")
+E
+ok tx_rollback '((RC == 1)) && [[ ! -e out/b.txt && ! -e out/c.txt ]] && field w1 "\"state\":\"skipped\"" && field w2 "\"state\":\"skipped\""'
+ok tx_rollback_note 'field w1 "書かなかった: 組「cfg」の「chk」が ok ではなかった" && field w1 "\"out\":\"\""'
+ok tx_rollback_after 'field af "\"state\":\"skipped\""'
+OUT=$(bash "$SVAR" --plan "$T/c_tx.svar"); RC=$?
+ok tx_plan '((RC == 0)) && has "\"tx\":\"cfg\""'
+printf 'As t, plz.\na = sh("echo x")\nb = sh("cat {a.staged}")\n' >"$T/c_staged.svar"
+OUT=$(bash "$SVAR" "$T/c_staged.svar"); RC=$?
+ok tx_staged_not_tx '((RC == 2)) && has "は @tx の付いた write の行にだけ使える"'
+printf 'As t, plz.\n@tx(a) @tx(b) w = write("x.txt") <<'"'"'END'"'"'\nx\nEND\n' >"$T/c_tx2.svar"
+OUT=$(bash "$SVAR" "$T/c_tx2.svar"); RC=$?
+ok tx_twice '((RC == 2)) && has "@tx は一行に一つだけ" && [[ ! -e x.txt ]]'
+printf 'As t, plz.\n@tx(a) @serve(sh("true")) s = sh("sleep 3")\n' >"$T/c_tx3.svar"
+OUT=$(bash "$SVAR" "$T/c_tx3.svar"); RC=$?
+ok tx_serve_refused '((RC == 2)) && has "@serve の行に @tx は付けられない"'
+
+# --- 図: 同じ木を Mermaid の図として読む（走らせない） ---
+printf 'As t, plz.\nt0 = sh("touch ran.txt")\n' >>"$T/c_rescue.svar"
+OUT=$(bash "$SVAR" --graph "$T/c_rescue.svar"); RC=$?
+ok graph_edges '((RC == 0)) && has "flowchart TD" && has "L0 -- \"!.\" --> L1" && has "L0 -- \"!|\" --> L2" && has "L4 -- \"!.\" --> L5"'
+ok graph_no_run '[[ ! -e ran.txt ]]'
+OUT=$(bash "$SVAR" --graph "$T/c_tx.svar"); RC=$?
+ok graph_tx '((RC == 0)) && has "subgraph tx0[\"@tx(cfg)\"]" && has "L0 -- \"{}\" --> L1" && has "L0 -- \".\" --> L2" && has "L2 -.-> L3"'
+OUT=$(bash "$SVAR" --graph "$T/c_alone.svar"); RC=$?
+ok graph_hold '((RC == 0)) && has "m<br/>sh<br/>@hold(*)"'
+
+# --- 展開の子で拾い直した行は、親の行の数に残り、親は失敗にしない ---
+run c_expand <<'E'
+As t, plz.
+run = svar <<'END'
+a = sh("exit 2")
+r = a!.sh("true")
+END
+E
+ok expand_rescued '((RC == 0)) && field run "\"rescued\":1" && field run "\"state\":\"ok\"" && has "失敗したが、拾い直した: run/a（「run/r」が拾い直した）"'
+cd "$_cw" || exit 2

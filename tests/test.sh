@@ -919,6 +919,7 @@ ok example_superset '((RC == 0)) && field sizes "alpha has 5 letters\\nbeta has 
 source "$HERE/tests/l6-review.sh"
 source "$HERE/tests/expand.sh"
 source "$HERE/tests/hello.sh"
+source "$HERE/tests/compose.sh"
 OUT=$(SVAR="$SVAR" bash "$HERE/tests/serve-marks.sh" 2>&1); RC=$?
 ok serve_annotations '((RC == 0))'
 

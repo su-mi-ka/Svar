@@ -227,6 +227,8 @@ replaced when the line runs.
 | `@in("dir")` | Run this line in that directory (relative to `--in`). If it does not exist, the line is `err` with code 126 |
 | `@serve(call)` | Keep the process alive for later lines and stop it at the end (4.6) |
 | `.again(n)` | With `@idem`: run again until `ok`, at most n more times |
+| `@hold(name, ...)` | Lines holding the same name never run at the same time. `@hold(*)` runs alone (4.14) |
+| `@tx(group)` | The `write` lines of the group are put in place only if every line of the group ends `ok` (4.14) |
 
 Regular expressions are those of `grep -E`. One that grep cannot read stops the script before it runs.
 A permission without a reason is refused: `@idem` and `@pure` switch a check off, and Svar wants to know why.
@@ -414,6 +416,66 @@ Then the actor line, the reasons for `@idem` and `@pure`, and `@idem` for `.agai
 keeps the results honest stays: unknown calls and names, empty commands, `@verify`, the four states, the reply. A script
 that a step wrote cannot say `Hello, world` (it was written by a program), so the checks stay inside expansions.
 `--plan` reads such a script without asking for the password, because it runs nothing.
+
+### 4.14 Composition borrowed from berylx: `@hold`, `!.`, `@tx`, `--graph`
+
+Svar reads a script into one tree of lines and the relations between them (receivers, `{name.field}`, the order of
+Bash chunks) before running anything, and reads that same tree more than one way: run it, `--plan` it, `--again` it,
+and now `--graph` it. The four pieces below come from berylx, the workflow tree they are taken from.
+
+**Resources: `@hold(name, ...)`.** Lines that hold the same name never run at the same time; other lines still run
+alongside. `@hold(*)` holds everything: the line waits until nothing else runs, nothing starts while it runs, and the
+lines written after it do not start ahead of it. Use it for fences that measure time, or for two steps that share a
+port or a directory. Holds are kept within one run (a `svar` child keeps its own).
+
+```
+@hold(port8080)
+a = sh("serve-and-test --port 8080")
+@hold(port8080)
+b = sh("other-test --port 8080")
+@hold(*)
+timing = sh("bash tests/timing.sh")
+```
+
+**Rescue: `receiver!.call` and `receiver !| call`.** The line runs only when the receiver ended `err`, with the
+failure at hand: `{_.err}`, `{_.code}`, `{_.out}`, and with `!|` the receiver's standard error on standard input. A
+receiver that is `ok` or `skipped` is not rescued. A receiver that is `unknown` (sent, effect not confirmed) is not
+rescued either: it may have taken effect, and another path would do the same thing twice. The failed line keeps its
+`err` in its own voice and in `summary.lines`; when a rescue line ends `ok` the reply names both
+("Failed, then picked up by a rescue step: a (picked up by "r")") and the failure no longer makes the run exit 1. A
+rescue that fails too is a plain failure.
+
+```
+fetch = sh("curl -fsS https://example.invalid/data.json -o data.json")
+cached = fetch!.sh("cp cache/data.json data.json && echo 'used the cache after: {_.err}'")
+```
+
+**Transactions: `@tx(group)`.** A `write` line in a group does not touch its file when it runs: its content is held.
+When every line of the group has ended, the group is settled. If all of them are `ok`, the held writes are put in
+place in the order they were written, each the usual way (a temporary file in the same directory, then a rename, then
+the bytes read back), and `@verify` runs after that. If any line of the group is not `ok`, none of them is written:
+those `write` lines become `skipped` with the line that stopped them in `note`. If putting one in place fails, the
+ones after it are not written either, and `note` says where it stopped. Lines inside the group can read the held
+content through `{name.staged}`, so a check can look at a file before it lands. Lines outside the group that read a
+group line wait until the group is settled. A Bash chunk below the whole group runs after it is settled (a chunk waits
+for every line above it); a chunk between two lines of one group runs before the group is settled and sees the files
+as they were. `@tx` cannot stand on an `@serve` line.
+Only `write` is held: Svar cannot take back what a `sh` line did, so the other lines of a group are its conditions.
+
+```
+@tx(config)
+cfg = write("app/config.json") <<'END'
+{"port": 8080}
+END
+@tx(config)
+check = sh("python -m json.tool {cfg.staged} >/dev/null")
+reload = cfg?.sh("systemctl --user reload app")
+```
+
+**The same tree as a picture: `--graph`.** `svar --graph script.svar` prints a Mermaid flowchart and runs nothing.
+Edges are what a line waits for, labelled with the receiver's operator (`.` `?.` `|` `?|` `|*` `?|*` `!.` `!|`), or
+`{}` for a line that only reads a field; dotted edges are the order Bash chunks keep. A `@tx` group is drawn as a box,
+and `@hold` is written in the node.
 
 ## 5. Output
 
@@ -627,7 +689,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 ## 12. Ideas it stands on
 
 - **rye-fences**: a fence that never runs is not green; a permission without a reason is a fence taken down; do not write as present what was only true once. In Svar: empty commands are refused, `@idem` and `@pure` need a reason, the reply is written from this run's observations, and the fences themselves are tested by breaking the interpreter.
-- **berylx**: compose first, run second; say what a step may touch; confirm a write by reading it back; after an unknown outcome, reconcile instead of sending again. In Svar: `--plan`, `effect`, `@verify`, `--again`, and `svar`, which composes a tree of scripts and reads the fixed parts of it before running any.
+- **berylx**: compose first, run second; say what a step may touch; confirm a write by reading it back; after an unknown outcome, reconcile instead of sending again; commit only when the whole step succeeded; pick a failure up with its context; hold a resource. In Svar: `--plan`, `--graph`, `effect`, `@verify`, `--again`, `svar`, which composes a tree of scripts and reads the fixed parts of it before running any, `@tx`, `!.` / `!|` and `@hold`.
 
 ## 13. History
 
@@ -645,6 +707,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.10.0 | `--brief` follows two rules: fields that repeat the defaults are left out (also from lines that are not `ok`), and output is hidden only when every line that read it ended `ok`. `out_file` became `out_path`, the whole path |
 | 0.12.0 | `svar` (alias `展開`): statements written by one step run as another Svar, with every check, nested, limited, resumable; fixed scripts read before running. `Hello, world`: a person at a terminal, confirmed by sudo, skips the actor line and the reasons. Commands start one process sooner on Windows (no `env`) |
 | 0.13.0 | Marks on lines of their own attach to the next statement; a mark line with no statement after it is refused (exit 2). Ledger #19: Windows programs built with an ANSI `main` (Git for Windows' `curl`) re-encode their arguments in the system code page, so Japanese text is passed in files |
+| 0.14.0 | From berylx: `@hold(name)` keeps lines that share a resource apart (`@hold(*)` runs alone); `receiver!.call` and `receiver !| call` pick a failed line up with its error (never an `unknown` one); `@tx(group)` puts the group's writes in place only when every line of it is `ok`, with `{name.staged}` to check them first; `--graph` draws the tree as Mermaid |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

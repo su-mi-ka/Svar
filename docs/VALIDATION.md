@@ -1,3 +1,27 @@
+# Svar 0.14.0 validation (partial, pushed for others to check)
+
+Measured 2026-12-14 with interpreter SHA-256 e8cdeaebba9842d47a3bd061a74b431bbf33eabe4c44ea3e947b9c1d729bd7df.
+The suites ran under Svar itself, using the new `@hold`: Windows suites one at a time, WSL suites one at a time,
+the two machines side by side.
+
+| Suite | Windows Git Bash 5.3.15 | WSL Bash 5.3.9 |
+|---|---|---|
+| tests/test.sh | 346 passed, 1 failed (chain_no_wall), 3 skipped | 283 passed, 0 failed, 0 skipped |
+| tests/compat.sh | 88 passed, 0 failed | 88 passed, 0 failed |
+| tests/l4-io.sh | 41 passed, 0 failed, 2 skipped | 49 passed, 0 failed, 0 skipped |
+| tests/l4-resume.sh | 104 passed, 0 failed | 104 passed, 0 failed |
+| tests/l4-text.sh | 8 passed, 0 failed | 8 passed, 0 failed |
+| tests/nopython.sh | not finished when pushed | 277 passed, 0 failed, 6 skipped |
+| tests/service-cleanup.sh | not run before the push | passed |
+| tests/serve-marks.sh | not run before the push | exit 0 |
+| tests/sweep (404 scripts) | not run before the push | 404 run |
+
+chain_no_wall is the load-sensitive timing fence described below (0.12.0); a WSL suite was running alongside.
+New mutations (tests/mutate.sh, 17 for `@hold`, rescue, `@tx`, `--graph` and expansion counts), run against
+tests/compose.sh through `SVAR_MUT_SUITE`: Windows 17 red, WSL 17 red. One more mutation written at first
+(tx_bash_early) survived; the code it broke was not needed and could deadlock a group split by a Bash chunk, so the
+code and the mutation were both removed. The full mutation set was not run again for this release.
+
 # Svar 0.12.0 validation
 
 Measured 2026-12-14. Interpreter SHA-256: f9b43ea727aa2acdb33b66ba0d051e60038e422c00a87bddc43f9f6884c842e9
