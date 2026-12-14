@@ -23,7 +23,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.12.0
+SVAR_VERSION=0.13.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -71,6 +71,7 @@ declare -A MSG_EN=(
   [parse_reason_short]='The reason for @%s is %s characters long. Use at least 10.'
   [parse_invalid_regex]='Invalid regular expression '\''%s'\''.'
   [parse_timeout_seconds]='Expected a duration in seconds for @timeout.'
+  [parse_annotation_alone]='The annotation line at line %s has no statement after it. Put a statement (name = call(...)) on the next line or on the same line.'
   [parse_unknown_annotation]='Unknown annotation '\''@%s'\''.'
   [parse_reserved_name]='The name '\''_'\'' is reserved for the receiver.'
   [parse_duplicate_name]='The name '\''%s'\'' is already in use.'
@@ -237,6 +238,7 @@ declare -A MSG_JA=(
   [parse_reason_short]='@%s の理由が短い（%s 字。10 字以上）。理由の無い許しは、外した柵と同じ'
   [parse_invalid_regex]='読めない正規表現「%s」'
   [parse_timeout_seconds]='@timeout の秒が読めない'
+  [parse_annotation_alone]='印だけの行（%s 行目）の後に文が無い。次の行か同じ行に「名 = 呼び出し(…)」を書く'
   [parse_unknown_annotation]='知らない印「@%s」'
   [parse_reserved_name]='「_」は名前に使えない'
   [parse_duplicate_name]='「%s」は二度付けられない（記録を書き換えない）'
@@ -647,6 +649,7 @@ parse_stmt() {
     esac
   done
   local nm t
+  if [[ -n $STMT_LNO ]]; then LNO=$STMT_LNO SRCL[i]=$STMT_LNO STMT_LNO=''; fi
   read_ident nm; skip_ws; want '='
   [[ $nm == _ ]] && fail2_msg "$LNO" parse_reserved_name
   [[ -n ${IDX[$nm]+x} ]] && fail2_msg "$LNO" parse_duplicate_name "$nm"
@@ -807,6 +810,13 @@ RE_ST="^(${B1}|${B2}|${B3}|${B4})"
 RE_STA="^@[a-z]+.*[${SP})](${B1}|${B2}|${B3}|${B4})"
 RE_OPEN='unexpected EOF|unexpected end of file|here-document at line'
 is_stmt() { [[ $1 =~ $RE_ST || $1 =~ $RE_STA ]]; }
+# 印だけの行（@timeout(60) など。文が同じ行に無い）。次の文の頭へ付ける（0.13.0）。印の行と見るのは二つだけ:
+#   知っている印の名前で始まる行と、@名前(中身) の形の行（bash では必ず構文の誤り＝正しい bash の行を奪わない）。
+#   bash の関数 @notice や、その定義 @notice() { … } は素の bash のまま（tests/compat/mixed.sh の continuation）
+# An annotation-only line (such as @timeout(60) with no statement on it) attaches to the next statement (0.13.0).
+# Only a known mark name, or @name(something) - always a syntax error in bash - is read as one, so bash functions
+# named @notice, and their definitions @notice() { ... }, stay plain bash
+RE_ANNO_ONLY="^@(idem|pure|strict|in|serve|timeout|expect|reject|verify)([${SP}(]|\$)|^@[a-z_]+\\([^)]"
 # bare_complete — 続いている素の bash が、文として閉じているか（引用・複合文・ヒアドキュメント・行末の \ の途中でないか）。
 # 途中なら、svar の文に見える行も bash の字（ヒアドキュメントの中身など）として、その塊へ続ける
 bare_complete() {
@@ -836,7 +846,8 @@ flush_bare() {
 }
 
 load() {
-  local text raw started=0
+  local text raw started=0 ANNO='' ANNO_LNO=0
+  STMT_LNO=''
   # $(<ファイル) は末尾の改行（Git Bash では CR LF の CR も）を外すので、目印を足して一字も落とさずに読む
   if [[ $1 == - ]]; then text=$(cat; printf x); else [[ -r $1 ]] || fail2_msg 0 parse_unreadable_file "$1"; text=$(cat -- "$1"; printf x); fi
   text=${text%x}
@@ -886,6 +897,21 @@ load() {
       # svar の呼び出しが渡した記術は、名乗りの行が無くても svar の文として読む（名乗りは親から受け取る）
       # A script handed over by a svar call is read as Svar even without an actor line; the actor comes from the parent
     fi
+    if [[ $LINE =~ $RE_ANNO_ONLY ]] && ! is_stmt "$LINE" && bare_complete; then
+      # 印だけの行は控えて、次の文に付ける。印が続けば一つにまとめる
+      if [[ -n $ANNO ]]; then ANNO+=" $LINE"; else ANNO=$LINE ANNO_LNO=$LNO; fi
+      continue
+    fi
+    if [[ -n $ANNO ]]; then
+      # 印と文の間の空行と注釈は飛ばす。文でない行が来たら、印の行を名指して止める（黙って bash へ流さない）
+      [[ -z $LINE || $LINE == '#'* ]] && continue
+      LINE="$ANNO $LINE"; ANNO=''
+      is_stmt "$LINE" || fail2_msg "$ANNO_LNO" parse_annotation_alone "$ANNO_LNO"
+      # 印の読みの誤りは印の行を指し、文の名前から先は文の行に戻す / mark errors point at the mark line
+      STMT_LNO=$LNO LNO=$ANNO_LNO
+      flush_bare; POS=0; parse_stmt
+      continue
+    fi
     if is_stmt "$LINE" && bare_complete; then
       flush_bare; POS=0; parse_stmt
     elif ((BTL)); then
@@ -894,6 +920,7 @@ load() {
       BTXT=$raw BTL=$LNO
     fi
   done
+  [[ -z $ANNO ]] || fail2_msg "$ANNO_LNO" parse_annotation_alone "$ANNO_LNO"
   flush_bare
   [[ -n $ACTOR ]] || fail2_msg 0 parse_no_actor
 }

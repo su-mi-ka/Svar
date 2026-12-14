@@ -20,7 +20,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.12.0 (`bin/svar`).
+This document specifies Svar 0.13.0 (`bin/svar`).
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ## Contents
@@ -42,6 +42,7 @@ This document specifies Svar 0.12.0 (`bin/svar`).
 ## 1. Try it
 
 ```
+git clone https://github.com/su-mi-ka/Svar.git && cd Svar
 bin/svar examples/superset.svar               # run
 bin/svar --plan examples/superset.svar        # do not run: show waves, waits and effects
 bin/svar --brief examples/superset.svar       # run, and print a short reply (5.4)
@@ -229,6 +230,16 @@ replaced when the line runs.
 
 Regular expressions are those of `grep -E`. One that grep cannot read stops the script before it runs.
 A permission without a reason is refused: `@idem` and `@pure` switch a check off, and Svar wants to know why.
+
+Marks may also stand on lines of their own, above the statement they belong to (0.13.0). Blank lines and comments
+may come between; several mark lines add up. A mark line with no statement after it (a bash line, or the end of the
+script) is refused before anything runs (exit 2), so a mark is never handed to bash as a command.
+
+```
+@idem("appending the same line twice does no harm")
+@timeout(60)
+log = sh("echo done >> run.log")
+```
 
 ### 3.6 Refused before anything runs (exit 2)
 
@@ -633,6 +644,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.9.0 | No wave barrier: a line starts when what it waits for has finished. `--brief` / `SVAR_BRIEF`. `literal` for `{name....}` left in bash chunks. Fences for many shells calling at once |
 | 0.10.0 | `--brief` follows two rules: fields that repeat the defaults are left out (also from lines that are not `ok`), and output is hidden only when every line that read it ended `ok`. `out_file` became `out_path`, the whole path |
 | 0.12.0 | `svar` (alias `展開`): statements written by one step run as another Svar, with every check, nested, limited, resumable; fixed scripts read before running. `Hello, world`: a person at a terminal, confirmed by sudo, skips the actor line and the reasons. Commands start one process sooner on Windows (no `env`) |
+| 0.13.0 | Marks on lines of their own attach to the next statement; a mark line with no statement after it is refused (exit 2). Ledger #19: Windows programs built with an ANSI `main` (Git for Windows' `curl`) re-encode their arguments in the system code page, so Japanese text is passed in files |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

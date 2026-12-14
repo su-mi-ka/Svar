@@ -38,6 +38,12 @@ declare -A WHY=(
   [no_cont]='行末の \ の継続を見ない'
   [no_barrier]='素の bash の塊の後ろの行を、塊を待たせずに走らせる（書いた順を守らない）'
   [no_pad]='塊の前を空の行で埋めない（bash の行番号が元の記術とずれる）'
+  [anno_drop]='印だけの行を控えずに素の bash へ流す（0.12.0 までの形）'
+  [anno_nonstmt]='印の後に文でない行が来ても止めない'
+  [anno_eof]='終わりに残った印だけの行を見ない'
+  [anno_known_only]='知っている印の名前だけを印の行と見る（書き間違いが素の bash へ流れる）'
+  [anno_line_stmt]='印の読みの誤りを文の行で名指す'
+  [anno_any_at]='@ で始まる行を全部印と読む（bash の関数 @notice を奪う）'
   [no_args]='記術の後ろの引数を bash へ渡さない'
   [actor_any]='--as と記術の名乗りが食い違っても通す'
   [no_in]='@in / --in の場所へ入らない'
@@ -164,6 +170,12 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     no_cont) swap "$f" '((${#t} % 2)) && return 1' ':' ;;
     no_barrier) swap "$f" 'FLOOR=$((w + 1)) LASTBARE=$i' 'LASTBARE=$i' ;;
     no_pad) swap "$f" 'cmd=${pad// /$'"'"'\n'"'"'}$cmd' ':' ;;
+    anno_drop) swap "$f" 'if [[ $LINE =~ $RE_ANNO_ONLY ]] && ! is_stmt' 'if false && ! is_stmt' ;;
+    anno_nonstmt) swap "$f" 'is_stmt "$LINE" || fail2_msg "$ANNO_LNO"' 'true || fail2_msg "$ANNO_LNO"' ;;
+    anno_eof) swap "$f" '[[ -z $ANNO ]] || fail2_msg' 'true || fail2_msg' ;;
+    anno_known_only) swap "$f" '|^@[a-z_]+\\([^)]"' '"' ;;
+    anno_any_at) swap "$f" 'RE_ANNO_ONLY="^@(idem|pure|strict|in|serve|timeout|expect|reject|verify)(' 'RE_ANNO_ONLY="^@([a-z_]+)(' ;;
+    anno_line_stmt) swap "$f" 'STMT_LNO=$LNO LNO=$ANNO_LNO' 'STMT_LNO=$LNO' ;;
     no_args) swap "$f" '[[ $kind == sh || $kind == wsl ]] && runner+=("${SARGS[@]}")' ':' ;;
     actor_any) swap "$f" '[[ -z $ACTOR || $ACTOR == "${BASH_REMATCH[1]}" ]] || fail2' 'true || fail2' ;;
     no_in) swap_all "$f" '[[ -z $dir ]] || cd -- "$dir" || exit 126' 'true' ;;
@@ -262,7 +274,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
   bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
   return 0
 }
-ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag'
+ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at'
 red=0 green=0 miss=0 MISSED=() GREEN=()
 for k in ${SVAR_MUT:-$ALL}; do
   mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }

@@ -140,6 +140,52 @@ As t, plz.
 E
 t1=$EPOCHREALTIME
 ok timeout_kills_term_ignoring_child '((RC == 3)) && field 粘る "時間切れ" && (( ${t1%.*} - ${t0%.*} < 4 ))'
+# 印だけの行は次の文に付く（0.13.0）。印が続いても、間に空行や注釈があっても同じ文に付く
+run anno_own_line <<'E'
+As t, plz.
+@timeout(1)
+待つ = sh("sleep 5")
+E
+ok anno_own_line '((RC == 3)) && field 待つ "時間切れ"'
+run anno_stack <<'E'
+As t, plz.
+@idem("同じ行を足すだけで何度やっても困らない")
+# 注釈
+@timeout(5)
+
+足す = sh("echo a")
+E
+ok anno_stack '((RC == 0)) && field 足す "\"out\":\"a\""'
+OUT=$(bash "$SVAR" --plan "$T/anno_stack.svar" 2>&1)
+ok anno_stack_idem 'has "\"idem\":\"同じ行を足すだけで何度やっても困らない\""'
+# 印の後に文でない行が来たら、何も走らせずに印の行を名指して止める（黙って bash へ流さない）
+run anno_alone <<'E'
+As t, plz.
+@timeout(1)
+echo ここは走らない
+E
+ok anno_alone '((RC == 2)) && has "印だけの行（2 行目）" && ! has "ここは走らない"'
+run anno_eof <<'E'
+As t, plz.
+前 = sh("echo 前")
+@timeout(1)
+E
+ok anno_eof '((RC == 2)) && has "印だけの行（3 行目）" && ! field 前 "\"out\":\"前\""'
+# 書き間違えた印の行も、素の bash へ流さずに印の行を名指して止める（流すと下の文が印なしで走る）
+run anno_typo <<'E'
+As t, plz.
+@timout(5)
+x = sh("echo x")
+E
+ok anno_typo '((RC == 2)) && has "知らない印「@timout」" && has "\"line\":2" && ! has "\"name\":\"x\""'
+# bash の関数の名前が @ で始まっても、印ではなく bash のまま走る（Svar は bash の上位互換）
+run at_func <<'E'
+As t, plz.
+function @notice { printf 'n:%s\n' "$1"; }
+@notice ok
+x = sh("echo x")
+E
+ok bash_at_function '((RC == 0)) && has "n:ok" && field x "\"out\":\"x\""'
 t0=$EPOCHREALTIME
 run par <<'E'
 As t, plz.
