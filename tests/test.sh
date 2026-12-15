@@ -1099,7 +1099,12 @@ if ((owner)); then OUT=$(<"$T/wr/o.$owner"); field 共有 '"state":"ok"' || wr_o
 ok multi_shell_same_write '((wr_ok && owner && nok >= 1))'
 
 # --- 軽い返り（--brief / SVAR_BRIEF=1）。ok でない行は今と同じだけ見え、全文の在りかは必ず返る ---
-bytes() { printf '%s\n' "$OUT" | wc -c; }
+# Compare the protocol overhead using the default spelling of the temp root.
+# Other checks below open the actual paths returned by the interpreter.
+bytes() {
+  local root=${TMPDIR:-/tmp}
+  printf '%s\n' "${OUT//"${root%/}"/\/tmp}" | wc -c
+}
 OUT=$(SVAR_LANG=en bash "$SVAR" --brief --as t -c 'echo hi'); RC=$?
 ok brief_one_line '((RC == 0 && $(bytes) <= 200)) && [[ $OUT == *"\"out\":\"hi\""* && $OUT == *"\"work\":"* ]]'
 printf 'As t, plz.\n声 = read("README.ja.md")\n行数 = 声 | sh("wc -l")\n' >"$T/brief_pipe.svar"
