@@ -7,6 +7,11 @@ set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 M=$(mktemp -d "${TMPDIR:-/tmp}/svarmut.XXXXXX")
 declare -A WHY=(
+  [fix_ignore_noauto]='the command-line opt-out silently executes repaired scripts'
+  [fix_auto_clean]='clean scripts emit empty repair records'
+  [fix_auto_plan]='auto unexpectedly emits wave plans'
+  [fix_ignore_env]='a caller cannot disable implicit repair'
+  [fix_default_off]='ordinary scripts no longer receive syntax repair'
   [fix_runs_preview]='preview executes the corrected program'
   [fix_auto_guard]='automatic execution adopts a review-only success guard'
   [fix_reports_no_rule]='corrections are omitted from the repair report'
@@ -202,8 +207,13 @@ swap_all() { # 当たる所を全部
 mut() { # mut 名 — 壊した写しを $M/名 に作る
   local f=$M/$1; cp "$HERE/bin/svar" "$f"
   case $1 in
+    fix_default_off) swap "$f" 'then FIX_MODE=auto; fi' 'then FIX_MODE=; fi' ;;
+    fix_ignore_env) swap "$f" ' && ${SVAR_AUTO:-1} != 0' '' ;;
+    fix_auto_plan) swap "$f" '[[ -n $FIX_EDITS ]] && fix_report run' 'if [[ -n $FIX_EDITS ]]; then fix_report run; do_plan; fi' ;;
+    fix_auto_clean) swap "$f" '[[ -n $FIX_EDITS ]] && fix_report run' '[[ $FIX_MODE == auto ]] && fix_report run' ;;
+    fix_ignore_noauto) swap "$f" '((!no_auto && !want_plan && !SUBDEPTH))' '((!want_plan && !SUBDEPTH))' ;;
     fix_runs_preview) swap "$f" '[[ $FIX_MODE == fix ]] && exit 0' ':' ;;
-    fix_auto_guard) swap "$f" '[[ $FIX_MODE == fix ]] && COND[i]=1' 'COND[i]=1' ;;
+    fix_auto_guard) swap "$f" $'if [[ $FIX_MODE == fix ]]; then\n    local r=' $'if [[ -n $FIX_MODE ]]; then\n    local r=' ;;
     fix_reports_no_rule) swap "$f" 'FIX_EDITS+=${FIX_EDITS:+,}' 'local ignored; ignored=' ;;
     wsl_argv) swap "$f" 'runner=(wsl.exe ${SVAR_WSL_DISTRO:+-d "$SVAR_WSL_DISTRO"} -e bash "$lp" "${SARGS[@]}"); shown=$lp' 'runner=(wsl.exe -- bash -c "$arg"); shown=$lp' ;;
     sh_argv) sed -i 's|local runner=(bash "$P.cmd") shown=$P.cmd|local runner=(bash -c "$arg") shown=$P.cmd|' "$f" ;;
@@ -390,7 +400,11 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
   bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
   return 0
 }
-ALL='fix_runs_preview fix_auto_guard fix_reports_no_rule read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag hello_up_no_check hello_up_retro hello_up_twice hello_up_child_ok hello_up_heredoc actor_late_ok sub_human_alone sub_human_all_lines hello_up_rename hello_up_no_record anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost tx_expect_skip tx_commit_unheld resv_ignored piped_as_done pipe_left_off pipe_left_sigpipe pipe_left_env_leak pipe_left_user_env pipe_left_shape_newline pipe_left_observed_any after_ignored after_stale_all undo_as_rescue undo_any_line tx_up_commit tx_up_drop said_off native_noconv lang_flag_ignored hold_name_unset hold_alone_overtaken hold_alone_need_none wait_cycle_off block_graph_last block_plan_none barrier_plan_hidden child_hold_unlifted'
+ALL='term_leaves_lines fix_default_off fix_ignore_env fix_auto_plan fix_auto_clean fix_ignore_noauto fix_runs_preview fix_auto_guard fix_reports_no_rule read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag hello_up_no_check hello_up_retro hello_up_twice hello_up_child_ok hello_up_heredoc actor_late_ok sub_human_alone sub_human_all_lines hello_up_rename hello_up_no_record anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost tx_expect_skip tx_commit_unheld resv_ignored piped_as_done pipe_left_off pipe_left_sigpipe pipe_left_env_leak pipe_left_user_env pipe_left_shape_newline pipe_left_observed_any after_ignored after_stale_all undo_as_rescue undo_any_line tx_up_commit tx_up_drop said_off native_noconv lang_flag_ignored hold_name_unset hold_alone_overtaken hold_alone_need_none wait_cycle_off block_graph_last block_plan_none barrier_plan_hidden child_hold_unlifted'
+# Every documented mutation must participate in a full run.
+for k in "${!WHY[@]}"; do
+  [[ " $ALL " == *" $k "* ]] || { printf 'Mutation missing from ALL: %s\n' "$k" >&2; exit 1; }
+done
 red=0 green=0 miss=0 MISSED=() GREEN=()
 for k in ${SVAR_MUT:-$ALL}; do
   mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }

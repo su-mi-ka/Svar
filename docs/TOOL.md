@@ -15,6 +15,7 @@ The tool is a Python host adapter; the shell interpreter itself remains Bash-onl
 | `timeout_sec` | Command deadline, or whole script limit |
 | `wsl` | Command mode in WSL |
 | `plan` | Parse a script and show its waves without executing |
+| `auto` | Script mode: apply syntax repairs (default true). False preserves strict parsing; plan mode always reads the original script. |
 | `again` | Script mode: work directory from an earlier result |
 
 Supply exactly one of command and script. Script mode supports write, pipes, fan-out, @in, @serve and named dependencies.

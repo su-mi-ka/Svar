@@ -5,9 +5,11 @@ $exe = Join-Path $repo 'bin/svar.exe'
 $testDir = Join-Path ([IO.Path]::GetTempPath()) ('svar launch ' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $testDir
 $previousPath = $env:Path
+$previousAuto = $env:SVAR_AUTO
 $previousConsoleEncoding = [Console]::OutputEncoding
 Push-Location -LiteralPath $testDir
 try {
+    $env:SVAR_AUTO = $null
     $utf8 = New-Object Text.UTF8Encoding($false)
     $OutputEncoding = $utf8
     [Console]::OutputEncoding = $utf8
@@ -35,11 +37,22 @@ END
     $repaired = "As test, plz.`n@strict a = py <<'END'`nprint(42)`nEND`n"
     $preview = $repaired | & $exe --fix -
     if ($LASTEXITCODE -ne 0 -or !($preview -match '"plan"')) { throw 'stdin or repair plan failed' }
+    $recovery = "As test, plz.`nstep = sh(`"exit 1`")`n!| undo = sh(`"printf recovered`")`n"
+    $records = $recovery | & $exe -
+    if ($LASTEXITCODE -ne 0) { throw 'native stdin recovery failed' }
+    $records = @($records | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+    $changes = @($records[0].repair.changes)
+    if ($changes.Count -ne 1 -or $changes[0].rule -ne 'orphan_rescue' -or
+        $changes[0].line -ne 3 -or $records[0].repair.PSObject.Properties['source'] -or
+        !($records | Where-Object { $_.name -eq 'undo' -and $_.out -eq 'recovered' })) {
+        throw 'native automatic repair report or execution changed'
+    }
     & node (Join-Path $PSScriptRoot 'native/windows-launch.js') $exe $testDir
     if ($LASTEXITCODE -ne 0) { throw 'native argv or stdin changed' }
     Write-Output 'Windows direct launcher passed'
 } finally {
     $env:Path = $previousPath
+    $env:SVAR_AUTO = $previousAuto
     [Console]::OutputEncoding = $previousConsoleEncoding
     Pop-Location
     foreach ($name in @('two words.svar','received.txt','argv.bin')) {

@@ -20,14 +20,18 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.20.0 (`bin/svar`).
+This document specifies Svar 0.21.0 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ### Preview and run repairs
 
-Run `svar --fix script.svar` to review a corrected script without running it. Each JSON Lines report includes the physical line number, before and after text, rule, reason and whether that change was selected. The following `plan` describes the resulting waves. `svar --auto script.svar` selects the syntax repairs, prints its actual plan, then runs it. The final reply lists applied repairs and deferred suggestions. Both modes accept stdin and leave the input file intact.
+Running a Svar file or stdin applies parser-recognized syntax repairs by default. A clean script produces the usual execution records. If Svar corrects syntax, it adds a JSON Lines `repair` record with the physical line and rule for each applied change. The input file stays intact. Use `--no-auto` or `SVAR_AUTO=0` to require the original syntax. Explicit `--auto` turns repair on even with that environment setting.
+
+For clients that parse JSON Lines, `repair.changes` contains `line`, `rule`, and `selected: true`. If another error prevents execution, `repair.action` is `blocked` and Svar exits with status 2. Once execution starts, use the step records and process exit status to determine the outcome.
+
+Use `svar --fix script.svar` to preview corrections and suggestions, with the source, before/after text, reasons, and wave plan. This preview never executes the script. The single-command interface (`-c`), `--plan`, `--graph`, and expanded child scripts keep their existing parsing behavior.
 
 | Form | Execution rule | Repair |
 |---|---|---|
