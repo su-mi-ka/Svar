@@ -312,7 +312,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     pure_reuse) swap "$f" '[[ -n $PURE_ORIG ]] && return 0' ':' ;;
     timeout_no_kill) swap_all "$f" 'timeout -k 1 "$tmo"' 'timeout "$tmo"' ;;
     no_parallel) swap "$f" 'SVAR_PAR=${SVAR_PAR:-16}' 'SVAR_PAR=1' ;;
-    wave_wall) swap "$f" '      ready_line "$i" || continue' '      ready_line "$i" && ((WAVE[i] <= nextw)) || continue' ;;
+    wave_wall) swap "$f" '      ready_line "$i" || {' $'      ((WAVE[i] <= nextw)) || continue\n      ready_line "$i" || {' ;;
     no_deps) swap "$f" '  for d in ${DEPS[i]}; do ((DONE[d])) || return 1; done' '  :' ;;
     chunk_early) swap "$f" '  if ((ISBASH[i])); then ((DP >= i)) || return 1' '  if ((ISBASH[i])); then :' ;;
     after_chunk_early) swap "$f" '  elif ((BARR[i] >= 0)); then ((DONE[BARR[i]])) || return 1' '  elif ((BARR[i] >= 0)); then :' ;;
@@ -324,7 +324,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     brief_emit_early) swap "$f" 'if ((SVAR_BRIEF)); then for i in ${WL[nextw]-}; do for d in ${READERS[i]-}; do ((DONE[d])) || break 3; done; done; fi' ':' ;;
     brief_keep_allow) swap "$f" 'allow_of "$i" al; ((SVAR_BRIEF)) || extra+=$al' 'allow_of "$i" al; extra+=$al' ;;
     brief_full_not_ok) swap "$f" $'  if ((SVAR_BRIEF)); then\n    # 軽い返りの ok でない行' $'  if false; then\n    # 軽い返りの ok でない行' ;;
-    brief_no_actor) swap "$f" '"summary":{"state":"%s","actor":%s,"work":%s%s}}' '"summary":{"state":"%s"%.0s,"work":%s%s}}' ;;
+    brief_no_actor) swap "$f" '"summary":{"state":"%s","actor":%s,"work":%s%s,"said"' '"summary":{"state":"%s"%.0s,"work":%s%s,"said"' ;;
     brief_items_full) swap "$f" 'if ((okn == tot)); then extra+=' 'if false; then extra+=' ;;
     brief_wrote_full) swap "$f" "wb=\${wb#*'\"bytes\":'}; wb=\${wb%%[,\\}]*}; " '' ;;
     brief_cwd_always) swap "$f" '[[ -f $W/$i.cwd && $(<"$W/$i.cwd") != "${SVAR_IN:-$PWD}" ]]' '[[ -f $W/$i.cwd ]]' ;;
