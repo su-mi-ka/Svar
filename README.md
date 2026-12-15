@@ -20,7 +20,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.21.0 (`bin/svar`).
+This document specifies Svar 0.21.1 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
