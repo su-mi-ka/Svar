@@ -1,4 +1,4 @@
-# Svar 0.13.0 — AIのためのシェル言語・仕様書
+# Svar 0.17.0 — AIのためのシェル言語・仕様書
 
 Seraph's Voice, Again, Reply。
 
