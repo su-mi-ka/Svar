@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.18.0
+SVAR_VERSION=0.18.1
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -1444,8 +1444,51 @@ stop_one() { # stop_one 行 — 起こした物を止める（組ごと TERM。2
   for ((k = 0; k < 20; k++)); do kill -0 -- "-$pid" 2>/dev/null || return 0; sleep 0.1; done
   return 0
 }
+# tree_pids PID… — 指した PID と、その子と孫を並べる。/proc の stat の親を辿る（Linux と Cygwin・MSYS で同じ形）
+# tree_pids PID... — the PIDs and all their descendants, from the parent field of /proc/*/stat (Linux, Cygwin, MSYS)
+tree_pids() {
+  local -A kid=() seen=(); local f s p pp q=("$@") k=0
+  for f in /proc/[0-9]*/stat; do
+    s=; IFS= read -r s <"$f" 2>/dev/null; [[ -n $s ]] || continue
+    p=${f#/proc/}; p=${p%%/*}
+    read -r _ pp _ <<<"${s##*) }"
+    [[ $pp =~ ^[0-9]+$ ]] && kid[$pp]+=" $p"
+  done
+  while ((k < ${#q[@]})); do
+    p=${q[k++]}
+    [[ -n ${seen[$p]-} ]] && continue
+    seen[$p]=1; printf '%s\n' "$p"
+    for s in ${kid[$p]-}; do q+=("$s"); done
+  done
+}
+# stop_lines — svar が途中で終わる時、走っている行（終わった印の無い行）を、子と孫ごと TERM する。
+# 2 秒待って残っていれば KILL する。行は裏の仕事で、svar と同じ組に居るので、svar だけが TERM を受けると行は残っていた（0.18.1）
+# stop_lines — on an early exit, TERM every running line (no done mark) with its children, then KILL what is
+# still there after two seconds. Lines run in the background, so before 0.18.1 only Svar itself got the TERM
+stop_lines() {
+  local f i ps=() k x left
+  for f in "$W"/*.bg; do
+    [[ -f $f ]] || continue
+    i=${f##*/}; i=${i%.bg}
+    [[ -f $W/$i.done ]] && continue
+    x=; IFS= read -r x <"$f" 2>/dev/null   # 印は改行なしで書くので、read の終了コードは見ない
+    [[ $x =~ ^[0-9]+$ ]] && ps+=("$x")
+  done
+  ((${#ps[@]})) || return 0
+  mapfile -t ps < <(tree_pids "${ps[@]}")
+  for ((k = 0; k < ${#ps[@]}; k++)); do [[ ${ps[k]} == "$$" ]] && unset 'ps[k]'; done
+  ((${#ps[@]})) || return 0
+  kill -TERM "${ps[@]}" 2>/dev/null
+  for ((k = 0; k < 20; k++)); do
+    left=0; for x in "${ps[@]}"; do kill -0 "$x" 2>/dev/null && { left=1; break; }; done
+    ((left)) || return 0; sleep 0.1
+  done
+  kill -KILL "${ps[@]}" 2>/dev/null
+  return 0
+}
 stop_left() { # svar が途中で終わる時も、起こした物を残さない（EXIT の trap から呼ぶ）
   local p
+  stop_lines   # 0.18.1
   for p in "$W"/*.pid; do [[ -f $p ]] || continue; p=${p##*/}; stop_one "${p%.pid}"; done
 }
 stop_services() { # 全部の行が終わったら、起こした物を書いた順に止めて、止めた時の出力を声にする
@@ -2142,6 +2185,9 @@ do_run() {
       if ! hold_free "$i"; then [[ " ${HOLD[i]} " == *' * '* ]] && break; continue; fi
       exec_line "$i" &
       PIDOF[i]=$! STARTED[i]=1; ((running++))
+      # 0.18.1: 走っている行を控える。止められた時に、終わった印の無い行を子と孫ごと止める
+      # 0.18.1: note the running line, so an early exit can stop the ones without a done mark, with their children
+      printf '%s' "${PIDOF[i]}" >"$W/$i.bg"
       hold_take "$i"
     done
     while ((low < N && STARTED[low])); do ((low++)); done

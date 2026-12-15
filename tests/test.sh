@@ -1325,6 +1325,21 @@ OUT=$(env -u LC_ALL -u LC_MESSAGES -u SVAR_LANG LANG=C bash "$SVAR" --lang ja "$
 ok lang18_ja '((RC == 0)) && has "できたと言える: a"'
 OUT=$(bash "$SVAR" --lang xx "$T/said18.svar" 2>&1); RC=$?
 ok lang18_bad '((RC == 2))'
+# --- 0.18.1: 止められた svar（TERM）は、走っている行の子と孫も止める ---
+mk=$((RANDOM % 9000 + 1000))$((RANDOM % 900 + 100)); re="3${mk}[.]5"
+cat >"$T/term181.svar" <<E
+As t, plz.
+a = sh("sleep 3$mk.5 | cat")
+E
+bash "$SVAR" "$T/term181.svar" >"$T/term181.out" 2>&1 & sp=$!
+for ((k = 0; k < 100; k++)); do grep -lsaE "$re" /proc/[0-9]*/cmdline >/dev/null 2>&1 && break; sleep 0.1; done
+seen181=$k
+kill -TERM "$sp"; wait "$sp"; trc=$?
+for ((k = 0; k < 50; k++)); do grep -lsaE "$re" /proc/[0-9]*/cmdline >/dev/null 2>&1 || break; sleep 0.1; done
+left181=$(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null | wc -l)
+OUT="seen=$seen181 rc=$trc left=$left181"
+ok term181_stops_lines '((seen181 < 100 && trc == 143 && left181 == 0))'
+for f in $(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null); do f=${f#/proc/}; kill -KILL "${f%%/*}" 2>/dev/null; done
 printf '\n%s 通過 / %s 失敗 / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"

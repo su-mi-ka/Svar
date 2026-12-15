@@ -7,6 +7,7 @@ set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 M=$(mktemp -d "${TMPDIR:-/tmp}/svarmut.XXXXXX")
 declare -A WHY=(
+  [term_leaves_lines]='止められた時に、走っている行を止めない（0.18.1 の前へ戻す）'
   [read_unbounded]='read readiness check ignores deadline'
   [one_shot_original]='read a one-shot script twice'
   [pure_reuse]='reuse a plain script without its identity'
@@ -313,6 +314,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     brief_items_full) swap "$f" 'if ((okn == tot)); then extra+=' 'if false; then extra+=' ;;
     brief_wrote_full) swap "$f" "wb=\${wb#*'\"bytes\":'}; wb=\${wb%%[,\\}]*}; " '' ;;
     brief_cwd_always) swap "$f" '[[ -f $W/$i.cwd && $(<"$W/$i.cwd") != "${SVAR_IN:-$PWD}" ]]' '[[ -f $W/$i.cwd ]]' ;;
+    term_leaves_lines) swap "$f" '  stop_lines   # 0.18.1' '  :   # 0.18.1' ;;
     brief_no_work) swap "$f" '"summary":{"state":"%s","actor":%s,"work":%s%s,"said"' '"summary":{"state":"%s","actor":%s%.0s%s,"said"' ;;
     brief_no_full) swap "$f" $'  [[ -n $TRUNC ]] && extra+=",\\"truncated\\":{${TRUNC%,}}"\n  if [[ -f $W/$i.wrote ]]; then wb=' $'  :\n  if [[ -f $W/$i.wrote ]]; then wb=' ;;
     literal_off) swap "$f" '  literal_refs "$i" "$body" "$l0"' '  :' ;;
