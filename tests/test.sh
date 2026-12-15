@@ -18,6 +18,9 @@ has() { [[ $OUT == *"$1"* ]]; }
 line_of() { local l; while IFS= read -r l; do [[ $l == *"\"name\":\"$1\""* ]] && { printf '%s' "$l"; return; }; done <<<"$OUT"; }
 field() { [[ $(line_of "$1") == *"$2"* ]]; }
 
+OUT=$(SVAR="$SVAR" bash "$HERE/tests/fix.sh" 2>&1); RC=$?
+ok fix_modes '((RC == 0))'
+
 # Human messages follow SVAR_LANG; names, JSON fields and status codes stay stable.
 OUT=$(bash "$HERE/tests/messages.sh" "$SVAR" 2>&1); RC=$?
 ok lang_catalog '((RC == 0))'

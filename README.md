@@ -20,8 +20,23 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.18.2 (`bin/svar`).
+This document specifies Svar 0.19.0 (`bin/svar`).
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
+
+### Preview and run repairs
+
+Run `svar --fix script.svar` to review a corrected script without running it. Each JSON Lines report includes the physical line number, before and after text, rule, reason and whether that change was selected. The following `plan` describes the resulting waves. `svar --auto script.svar` selects the syntax repairs, prints its actual plan, then runs it. The final reply lists applied repairs and deferred suggestions. Both modes accept stdin and leave the input file intact.
+
+| Form | Execution rule | Repair |
+|---|---|---|
+| `@strict step = py(...)` | Python already reports a nonzero exit as failure. Shell strict mode applies to sh and wsl. | Remove the redundant mark. |
+| `!\| undo = sh(...)` | A rescue requires a named receiver. Only its `err` enables the handler. | Bind this incomplete form to the immediately preceding named step using `!.`. No input is piped. |
+| `check = writeStep.sh(...)` | A dot waits for completion in any state. A success guard waits for `ok`. | Preview `?.` when the receiver may have side effects. Auto retains the original edge. |
+| `check = writeStep?.sh(...)` followed by `undo = check!.sh(...)` | Failure of the write skips the check. A skipped check never triggers its rescue. | Preview attaching the rescue to the earlier operation. Review which failure the handler should cover. |
+
+A write’s exit status describes the whole step. Earlier changes made inside a Python or shell call can survive a later failure. Put recovery on the step whose effects it can reverse. If a later check also needs recovery, give that case its own handler. A failed read-back is `unknown` and does not select an error rescue.
+
+Repairs use parsed Svar tokens. Bash, quoted command text, heredoc contents and plugin code stay under their own language rules. Additional parse errors block execution. `repair.source` uses the parser’s normalized LF line endings.
 
 ## Contents
 
