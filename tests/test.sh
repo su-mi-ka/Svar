@@ -1071,7 +1071,9 @@ for ((k = 1; k <= 24; k++)); do
   wait "${PIDS[k]}" || par_ok=0
   OUT=$(<"$T/par/out.$k"); [[ -s $T/par/err.$k ]] && par_ok=0
   field 命令 '"state":"ok"' && field 命令 "\"out\":\"run-$k\\ndone-$k\"" || par_ok=0
-  r=${OUT//run-/}; d=${OUT//done-/}; (((${#OUT} - ${#r}) == 4 && (${#OUT} - ${#d}) == 5)) || par_ok=0
+  # One step record and one reply. Paths in the reply may also contain run- or done-.
+  mapfile -t records <<<"$OUT"
+  ((${#records[@]} == 2)) && [[ ${records[0]} == '{"line":'* && ${records[1]} == '{"reply":'* ]] || par_ok=0
   w=${OUT##*\"work\":\"}; w=${w%%\"*}; [[ -d $w ]] && WORKS[$w]=1
 done
 ok multi_shell_one_line '((par_ok && ${#WORKS[@]} == 24))'
