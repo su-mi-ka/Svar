@@ -112,7 +112,7 @@ declare -A MSG_EN=(
   [parse_hello_denied]='The sudo password for Hello, world was not confirmed. Nothing ran.'
   [parse_hello_child]='A script written by a step cannot say Hello, world. Only a person at a terminal can (a svar line after Hello, world passes human rights to its child).'
   [rt_sub_human_alone]='--sub-human is used by the svar call together with --sub. Nothing ran.'
-  [fix_mode]='Choose only one of --fix, --auto and --no-auto. --fix and --auto require a script file or stdin and cannot be combined with one-line commands, --plan or --graph.'
+  [fix_mode]='Choose only one of --fix, --auto and --no-auto. Use --fix or --auto with a script file or stdin. Only --auto can request repairs with --plan or --graph.'
   [fix_strict]='Python already reports a nonzero exit as failure. Removing this shell-only mark keeps that check.'
   [fix_orphan]='This rescue has no receiver. Bind it to the immediately preceding named step. Only its err state selects this branch, without piping stdin.'
   [fix_receiver]='This rescue observes %s. If %s fails first, the guarded intermediate step is skipped. To recover the original operation, review this alternate receiver.'
@@ -240,7 +240,7 @@ Usage: svar [--fix|--auto|--no-auto] [--as NAME] [--in DIR] [--again WORK] [--pl
        svar --argv-sha256 HEX ARGS ...   (hash the NUL-terminated arguments)
 
 Safe syntax repair is on for script files and stdin. --no-auto or SVAR_AUTO=0 disables it.
---auto explicitly enables repair. --fix previews the full proposal and plan.
+--auto also enables execution repairs for --plan or --graph. --fix previews the full proposal and plan.
 A mixed script starts with: As NAME, plz.
 Without that declaration the script runs as one Bash block. Supply --as or SVAR_AS.
 A person at a terminal raises the lines after Hello, world to human rights: sudo
@@ -319,7 +319,7 @@ declare -A MSG_JA=(
   [parse_hello_denied]='「Hello, world」の sudo のパスワードが確かめられなかった。一行も走らせない'
   [parse_hello_child]='行が書いた記術は「Hello, world」と名乗れない（名乗れるのは端末の前の人間だけ。Hello, world の後ろの svar の行は、子へ人間権限を渡す）'
   [rt_sub_human_alone]='--sub-human は svar の呼び出しが --sub と一緒に使う印。一行も走らせない'
-  [fix_mode]='--fix・--auto・--no-auto は一つだけ指定してください。--fix と --auto はファイルまたは標準入力用です。一行の口、--plan、--graph とは併用できません。'
+  [fix_mode]='--fix・--auto・--no-auto は一つだけ指定してください。--fix と --auto はファイルまたは標準入力用です。--plan・--graph で実行時の修正を読むには --auto を指定してください。'
   [fix_strict]='py は終了コードが 0 以外なら失敗です。シェル専用の @strict を外してもこの判定は効きます。'
   [fix_orphan]='受け手のない救済を直前の名前付き行に結びます。その行が err の時だけ実行し、標準入力は渡しません。'
   [fix_receiver]='この救済は %s を見ます。先に %s が失敗すると成功待ちの中間行は skipped です。元の処理を救済する意図なら受け手の候補を確認してください。'
@@ -447,7 +447,7 @@ declare -A MSG_JA=(
         svar --argv-sha256 指紋 引数…（各引数を NUL で終えて照合）
 
 ファイルと標準入力の記術では構文を自動で修正します。--no-auto または SVAR_AUTO=0 で無効になります。
---auto は自動修正を明示的に有効にします。--fix は修正案の全文と実行計画を表示します。
+--auto は --plan・--graph でも実行時の構文修正を有効にします。--fix は修正案の全文と実行計画を表示します。
 混ぜた記術の最初の文は As 名前, plz. です。
 この名乗りの行がなければ素の bash を一つの塊で走らせます。--as か SVAR_AS で名乗ります。
 端末の前の人間は Hello, world の行で人間権限に上がります。sudo がパスワードを確かめ、
@@ -719,7 +719,8 @@ FIX_REPORTED=0 FIX_MODE='' FIX_EDITS='' FIX_TAIL='' FIX_SOURCE=()
 fix_edit() { # zero-based source line, byte column, length, replacement, rule, safety, translated reason
   local n=$1 pos=$2 length=$3 replacement=$4 rule=$5 safety=$6 reason=$7
   if [[ $FIX_MODE == auto ]]; then
-    [[ $safety == safe ]] || return 0
+    # A plan or graph reads the same repaired nodes, without an execution report.
+    [[ $safety == safe ]] && ((!want_plan)) || return 0
     FIX_EDITS+=${FIX_EDITS:+,}"{\"line\":$((n+1)),\"rule\":\"$rule\",\"selected\":true}"
     return 0
   fi
@@ -2793,7 +2794,7 @@ main() {
   ((SUBDEPTH)) || TXUP_G='' TXUP_DIR=''
   ((SUBDEPTH > SVAR_EXPAND_DEPTH)) && fail2_msg 0 rt_expand_depth "$SVAR_EXPAND_DEPTH"
   ((SUB_HUMAN && !SUBDEPTH)) && fail2_msg 0 rt_sub_human_alone
-  if [[ -n $FIX_MODE ]] && ((want_plan)); then fail2_msg 0 fix_mode; fi
+  if [[ $FIX_MODE == fix ]] && ((want_plan)); then fail2_msg 0 fix_mode; fi
   # The internal planner and runner must parse nested scripts with identical grammar.
   if [[ -z $FIX_MODE && ${SVAR_AUTO:-1} != 0 ]] && ((!no_auto && !want_plan && !SUBDEPTH)); then FIX_MODE=auto; fi
   check_in

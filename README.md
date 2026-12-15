@@ -31,7 +31,9 @@ Running a Svar file or stdin applies parser-recognized syntax repairs by default
 
 For clients that parse JSON Lines, `repair.changes` contains `line`, `rule`, and `selected: true`. If another error prevents execution, `repair.action` is `blocked` and Svar exits with status 2. Once execution starts, use the step records and process exit status to determine the outcome.
 
-Use `svar --fix script.svar` to preview corrections and suggestions, with the source, before/after text, reasons, and wave plan. This preview never executes the script. The single-command interface (`-c`), `--plan`, `--graph`, and expanded child scripts keep their existing parsing behavior.
+Use `svar --auto --plan script.svar` or `svar --auto --graph script.svar` to inspect the dependencies an ordinary run would use after syntax repair. Each prints its usual output (one plan JSON record or a Mermaid graph) without executing any steps. Plain `--plan` and `--graph` read the original syntax. Expanded child scripts keep their usual syntax checks.
+
+Use `svar --fix script.svar` to preview corrections and suggestions, with the source, before/after text, reasons, and wave plan. This preview never executes the script. The single-command interface (`-c` or `-s`) consumes literal commands and does not accept repair options.
 
 | Form | Execution rule | Repair |
 |---|---|---|

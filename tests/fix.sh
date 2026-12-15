@@ -42,6 +42,21 @@ grep -Fq '"after":"undo = written!.sh(' proposal || fail 'rescue receiver'
 grep -Fq '"after":"checked = written?.sh(' proposal || fail 'condition proposal'
 grep -Fq '"after":"restore = written!.sh(' proposal || fail 'upstream recovery proposal'
 grep -Fq '"line":12,"name":"restore","call":"sh","wave":1,"waits":["written"]' proposal || fail 'preview wave'
+
+# Use the execution repairs only; retain the unconditional edge and the original rescue owner.
+sed -e 's/^@strict$//' -e 's/^!| undo = /undo = written!./' input > manual
+for view in --plan --graph; do
+  run "$view" manual > expected || fail "manual $view"
+  run --auto "$view" input > observed || fail "auto $view"
+  cmp -s expected observed || fail "auto $view differs from hand-corrected script"
+  SVAR_AUTO=0 run "$view" --auto - <input > observed || fail "$view auto stdin"
+  cmp -s expected observed || fail "$view auto stdin differs"
+  reject --no-auto "$view" input; no_repair result
+  reject --fix "$view" input; no_repair result
+  reject "$view" --fix input; no_repair result
+done
+[[ ! -e started && ! -e repaired && ! -e unconditional && ! -e misplaced ]] || fail 'observation ran steps'
+cmp -s input original || fail 'observation changed input'
 run input > actual || fail 'default file run'
 [[ -e repaired && -e unconditional && ! -e misplaced ]] || fail 'auto chose wrong execution path'
 if [[ ! -e started ]]; then
@@ -140,6 +155,18 @@ first = sh("touch checked-too-early")
 SVAR
 reject blocked
 grep -Fxq "${compact/\"run\"/\"blocked\"}" result || fail 'partial repair reported as executed'
+cat > child-strict <<'SVAR'
+As t, plz.
+before = sh("touch checked-too-early")
+child = svar <<'CHILD'
+@strict step = py("print(42)")
+CHILD
+SVAR
+for view in --plan --graph; do
+  reject --auto "$view" blocked; no_repair result
+  [[ $(wc -l < result) -eq 1 ]] || fail "extra records on $view error"
+  reject --auto "$view" child-strict; no_repair result
+done
 mkdir empty-resume
 for preflight in missing-resume empty-resume missing-tmp; do
   if [[ $preflight == missing-tmp ]]; then TMPDIR="$work/missing-tmp" reject strict
