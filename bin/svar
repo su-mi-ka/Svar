@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.15.0
+SVAR_VERSION=0.16.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -188,6 +188,9 @@ declare -A MSG_EN=(
   [rt_stale_item]='%s (after "%s" ran again)'
   [rt_reply_noisy]='Exited 0 but wrote to stderr, with no success condition (add @strict, @expect, @reject or @verify to judge it): %s'
   [rt_reply_piped]='Exited 0, but a failure on the left of a pipe would not show in the state (add @strict for pipefail, or @expect / @reject): %s'
+  [rt_pipe_left]='Exited 0, but a command on the left of the last | exited %s'
+  [rt_reply_pipe_left]='Exited 0, but a command on the left of the last | did not (svar cannot tell a failure from grep finding nothing; add @strict to fail it, or @expect / @reject): %s'
+  [rt_pipe_left_item]='%s (left exited %s)'
   [rt_empty_run]='Nothing ran.'
   [rt_reply_literal]='Passed to Bash unchanged (Svar does not substitute inside Bash blocks): %s'
   [rt_literal_item]='%s (line %s)'
@@ -369,6 +372,9 @@ declare -A MSG_JA=(
   [rt_stale_item]='%s（上の「%s」が走り直した）'
   [rt_reply_noisy]='終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: %s'
   [rt_reply_piped]='終了 0 だが、| の左の失敗はこの行の状態に出ない（@strict を付ければ pipefail で判じる。@expect・@reject でもよい）: %s'
+  [rt_pipe_left]='終了 0 だが、最後の | の左が終了 %s で終わった'
+  [rt_reply_pipe_left]='終了 0 だが、最後の | の左が 0 以外で終わった（失敗か grep の 0 件かは svar には分からない。@strict を付ければ失敗として判じる。@expect・@reject でもよい）: %s'
+  [rt_pipe_left_item]='%s（左が終了 %s）'
   [rt_empty_run]='何も走らなかった'
   [rt_reply_literal]='bash の塊の中なので、埋めずにそのまま bash へ渡した（svar は bash の塊の中を埋めない）: %s'
   [rt_literal_item]='%s（%s 行目）'
@@ -1129,8 +1135,12 @@ run_call() {
         shown=$f
       fi
       [[ -n $tmo ]] && runner=(timeout -k 1 "$tmo" "${runner[@]}")
+      # 0.16.0: 最後の | の左の終了コードを、BASH_ENV の EXIT の罠で読む（台本の字も行番号も変えない）
+      # 0.16.0: an EXIT trap set through BASH_ENV records the last pipeline's exit codes (the script text is untouched)
+      if [[ $kind == sh ]]; then rm -f -- "$P.pipe" "$P.pipeleft"; printf '%s\n' "$PIPE_ENV" >"$P.benv"; fi
       ( [[ -z $dir ]] || cd -- "$dir" || exit 126
         export MSYS_NO_PATHCONV=1
+        [[ $kind == sh ]] && export SVAR_USER_BASH_ENV=${BASH_ENV-} SVAR_PIPE_OUT=$P.pipe BASH_ENV=$P.benv
         if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi
         exec "${runner[@]}" ) >"$P.out" 2>"$P.err" <"$inp"; rc=$?
       if [[ -s $P.err && -n $shown ]]; then local e; e=$(<"$P.err"); printf '%s\n' "${e//"$shown"/svar:$nm}" >"$P.err"; fi ;;
@@ -1138,6 +1148,30 @@ run_call() {
   printf '%s' "$rc" >"$P.code"
 }
 put() { printf '%s' "$3" >"$W/$1.$2"; }
+# 0.16.0: sh の行の BASH_ENV。罠の書き先を読んだら、子へ漏らさない（子の bash は罠を置かない）。呼んだ人の BASH_ENV は後で読む
+# 0.16.0: BASH_ENV for sh lines. It hides its own variables from children, then sources the caller's BASH_ENV
+PIPE_ENV='__svar_po=${SVAR_PIPE_OUT-}; __svar_ub=${SVAR_USER_BASH_ENV-}
+unset BASH_ENV SVAR_PIPE_OUT SVAR_USER_BASH_ENV
+[[ -n $__svar_po ]] && trap '\''__svar_ps=("${PIPESTATUS[@]}" "$?"); printf "%s\n" "${__svar_ps[*]}" >"$__svar_po" 2>/dev/null'\'' EXIT
+[[ -n $__svar_ub ]] && . "$__svar_ub"'
+# pipe_left 行 置き場の頭 — 終了 0 の sh の行で、最後に走った | の左のどれかが 0 以外（SIGPIPE の 141 は除く）で
+# 終わっていたら、ok と言わずに unknown にする（0.16.0）。失敗か grep の 0 件かは分からないので err にはしない。
+# 成功の条件（@strict・@expect・@reject・@verify）を書いた行は、書いた条件で判じる
+# pipe_left LINE PREFIX — an sh line that exited 0 while a command on the left of its last pipeline did not
+# (141, SIGPIPE, aside) is unknown, not ok (0.16.0). Lines with a success condition are judged by it
+pipe_left() {
+  local i=$1 P=$2 ps=() k bad=''
+  [[ ${KIND[i]} == sh && -s $P.pipe ]] || return 0
+  ((STRICT[i])) && return 0
+  [[ -n ${EXPR[i]}${REJ[i]}${VKIND[i]} ]] && return 0
+  read -r -a ps <"$P.pipe" || true
+  for ((k = 0; k < ${#ps[@]} - 2; k++)); do
+    [[ ${ps[k]} == 0 || ${ps[k]} == 141 ]] || bad+=${bad:+,}${ps[k]}
+  done
+  [[ -n $bad ]] || return 0
+  msg rt_pipe_left "$bad"; JST=unknown JREASON=$MSG
+  printf '%s' "$bad" >"$P.pipeleft"
+}
 judge_output() {
   local i=$1 P=$2
   JST=ok JREASON=''
@@ -1150,6 +1184,7 @@ judge() {
   local i=$1 P=$2 rc; rc=$(<"$P.code"); JREASON=''
   if [[ $rc == 0 ]]; then
     judge_output "$i" "$P"
+    [[ $JST == ok ]] && pipe_left "$i" "$P"
   elif [[ ( $rc == 124 || $rc == 137 ) && -n ${TMO[i]} ]]; then
     msg rt_timeout; JST=unknown JREASON=$MSG
   else
@@ -1623,7 +1658,17 @@ piped_shape() {
   ((STRICT[i])) && return 1
   [[ -n ${EXPR[i]}${REJ[i]}${VKIND[i]} ]] && return 1
   t=${ARG[i]}$'\n'${BODY[i]}
-  [[ $t =~ (^|[^|])\|[[:blank:]]*(tail|head|wc|sort|uniq|cut|tr|tee|cat|sed|awk|grep|column|xargs)([[:blank:]]|$) ]]
+  # 0.16.0: 行の末の改行も区切りに数える（0.15.0 は $ が文字列の末にしか当たらず、行の末の `| cat` を見落とした）
+  [[ $t =~ (^|[^|])\|[[:blank:]]*(tail|head|wc|sort|uniq|cut|tr|tee|cat|sed|awk|grep|column|xargs)([[:space:]]|$) ]] || return 1
+  # 0.16.0: 台本の | が全部、罠で読めた最後の | の並びに入っていれば、左は見た（pipe_left が判じた）
+  # 0.16.0: if every | in the text belongs to the last pipeline the trap read, the left side was observed
+  if [[ ${KIND[i]} == sh && -s $W/$i.pipe ]]; then
+    local ps=() s=$t np
+    read -r -a ps <"$W/$i.pipe" || true
+    s=${s//'||'/}; s=${s//'|&'/}; np=${s//[^|]/}
+    ((${#np} > 0 && ${#ps[@]} - 2 == ${#np})) && return 1
+  fi
+  return 0
 }
 effect_of() {
   case ${KIND[$1]} in
@@ -2024,7 +2069,7 @@ do_run() {
   stop_services
   check_msg_error
   # 返事: 言ってよい事を状態ごとに分ける。前の走りの結果を使った行は、今回の観測と混ぜない
-  local done_=() noisy=() piped=() kept=() sent=() stale=() failed=() skipped=() served=() rescued=() lines=() lits=() st txt k a s lj='' nl='' c x
+  local done_=() noisy=() piped=() pipeleft=() kept=() sent=() stale=() failed=() skipped=() served=() rescued=() lines=() lits=() st txt k a s lj='' nl='' c x
   local cok=0 cerr=0 cun=0 csk=0 cres=0
   # 拾い直し: 失敗した行のうち、それを受け手にした !. / !| の行が ok で終わった物（失敗は記録に残し、返事で名指す）
   local -a RESCUER=()
@@ -2039,6 +2084,7 @@ do_run() {
       while IFS=$'\t' read -r c x; do
         case $c in
           done) done_+=("$x") ;; noisy) noisy+=("$x") ;; piped) piped+=("$x") ;; kept) kept+=("$x") ;; sent) sent+=("$x") ;;
+          pipeleft) pipeleft+=("$x") ;;
           stale) stale+=("$x") ;; failed) failed+=("$x") ;; skipped) skipped+=("$x") ;; served) served+=("$x") ;;
           rescued) rescued+=("$x") ;;
           literal) lits+=("$x") ;;
@@ -2054,7 +2100,9 @@ do_run() {
           elif piped_shape "$i"; then piped+=("$NS${NAME[i]}")
           else done_+=("$NS${NAME[i]}"); fi ;;
       # 前の結果のままの行は、どの行が走り直したせいかを名前で添える（関係の無さそうな行が unknown になった訳を、一目で読めるように）
-      unknown) ((cun++)); if [[ -f $W/$i.stale ]]; then msg rt_stale_item "$NS${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG"); else sent+=("$NS${NAME[i]}"); fi ;;
+      unknown) ((cun++)); if [[ -f $W/$i.stale ]]; then msg rt_stale_item "$NS${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG")
+               elif [[ -f $W/$i.pipeleft ]]; then msg rt_pipe_left_item "$NS${NAME[i]}" "$(<"$W/$i.pipeleft")"; pipeleft+=("$MSG")
+               else sent+=("$NS${NAME[i]}"); fi ;;
       err) if [[ -n ${RESCUER[i]-} ]]; then ((cres++)); msg rt_rescued_item "$NS${NAME[i]}" "${RESCUER[i]}"; rescued+=("$MSG")
            else ((cerr++)); failed+=("$NS${NAME[i]}"); fi ;; *) ((csk++)); skipped+=("$NS${NAME[i]}") ;;
     esac
@@ -2070,6 +2118,7 @@ do_run() {
   ((${#done_[@]})) && { join txt "${done_[@]}"; msg rt_reply_done "$txt"; lines+=("$MSG"); }
   ((${#noisy[@]})) && { join txt "${noisy[@]}"; msg rt_reply_noisy "$txt"; lines+=("$MSG"); }
   ((${#piped[@]})) && { join txt "${piped[@]}"; msg rt_reply_piped "$txt"; lines+=("$MSG"); }
+  ((${#pipeleft[@]})) && { join txt "${pipeleft[@]}"; msg rt_reply_pipe_left "$txt"; lines+=("$MSG"); }
   ((${#kept[@]})) && { join txt "${kept[@]}"; msg rt_reply_kept "$txt"; lines+=("$MSG"); }
   ((${#sent[@]})) && { join txt "${sent[@]}"; msg rt_reply_sent "$txt"; lines+=("$MSG"); }
   ((${#stale[@]})) && { join txt "${stale[@]}"; msg rt_reply_stale "$txt"; lines+=("$MSG"); }
@@ -2086,7 +2135,7 @@ do_run() {
   local IFS=$'\n'; txt="${lines[*]}"; unset IFS
   [[ -z $txt ]] && { msg rt_empty_run; txt=$MSG; }
   local state=ok rc=0
-  if ((${#failed[@]})); then state=err rc=1; elif ((${#sent[@]} + ${#stale[@]})); then state=unknown rc=3; fi
+  if ((${#failed[@]})); then state=err rc=1; elif ((${#sent[@]} + ${#stale[@]} + ${#pipeleft[@]})); then state=unknown rc=3; fi
   if ((SUBDEPTH)); then
     # 親の svar の行が読む記録: 自分の行の数（状態ごと）・返事の文・分け方・名前ごとの状態
     # Records for the parent's svar line: own lines by state, the reply text, the groups, and every name's state
@@ -2096,6 +2145,7 @@ do_run() {
     { for x in "${done_[@]}"; do printf 'done\t%s\n' "$x"; done
       for x in "${noisy[@]}"; do printf 'noisy\t%s\n' "$x"; done
       for x in "${piped[@]}"; do printf 'piped\t%s\n' "$x"; done
+      for x in "${pipeleft[@]}"; do printf 'pipeleft\t%s\n' "$x"; done
       for x in "${kept[@]}"; do printf 'kept\t%s\n' "$x"; done
       for x in "${sent[@]}"; do printf 'sent\t%s\n' "$x"; done
       for x in "${stale[@]}"; do printf 'stale\t%s\n' "$x"; done

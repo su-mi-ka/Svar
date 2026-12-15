@@ -704,8 +704,10 @@ SH
 静 = sh("echo fine")
 @expect("x") 条 = sh("echo x; echo warn >&2")
 @strict 厳 = sh("echo fine; echo note >&2")
+雑 = sh("echo note >&2")
 E
-ok reply_noisy_named '((RC == 0)) && field 件 "\"state\":\"ok\"" && has "できたと言える: 静、条、厳" && has "終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: 件"'
+# 0.16.0: 件 は grep が終了 2 で落ちた | の左なので unknown（標準エラーの札ではなく、左の札で名指す）
+ok reply_noisy_named '((RC == 3)) && field 件 "\"state\":\"unknown\"" && field 件 "最後の | の左が終了 2 で終わった" && has "できたと言える: 静、条、厳" && has "終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: 雑" && has "件（左が終了 2）"'
 
 # --- |*: 受け手の出力の一行ごとに、同じ命令を並列で走らせる。項目は環境変数と標準入力で渡す ---
 run each --in "$T/site" <<'E'

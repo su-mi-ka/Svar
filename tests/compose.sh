@@ -189,6 +189,35 @@ seen = sh("echo fine")
 @strict strict = sh("echo fine | tail -1")
 @expect("fine") ex = sh("echo fine | tail -1")
 alt = sh("false || echo fine")
+multi = sh("echo a | cat; echo b | tail -1")
+blk = sh <<'END'
+echo a | cat
+true
+END
 E
-ok reply_piped_named '((RC == 0)) && field hidden "\"state\":\"ok\"" && has "できたと言える: seen、strict、ex、alt" && has "| の左の失敗はこの行の状態に出ない" && has "でもよい）: hidden"'
+# 0.16.0: 左が落ちた最後の | は unknown（返事の文も別）。罠で読めなかった | は、今までどおり形で名指す
+ok reply_piped_named '((RC == 3)) && field hidden "\"state\":\"unknown\"" && has "できたと言える: seen、strict、ex、alt" && has "| の左の失敗はこの行の状態に出ない" && has "でもよい）: multi、blk" && has "hidden（左が終了 1）"'
+
+# --- 0.16.0: sh の行は BASH_ENV の EXIT の罠で、最後の | の終了コードを読む。終了 0 でも左が落ちていれば ok と言わない ---
+run c_pipe_left <<'E'
+As t, plz.
+gone = sh("false | tail -1")
+sig = sh("seq 1 200000 | head -1")
+fine = sh("echo ok | tail -1")
+two = sh("cd . && false | cat")
+leak = sh("echo \"[${BASH_ENV-}][${SVAR_PIPE_OUT-}][${SVAR_USER_BASH_ENV-}]\"")
+nest = sh("bash -c 'false | cat'; echo done")
+lastok = sh("false | cat; true")
+endcat = sh("echo a; echo b | cat")
+E
+ok pipe_left_unknown '((RC == 3)) && field gone "\"state\":\"unknown\"" && field gone "最後の | の左が終了 1 で終わった" && field two "\"state\":\"unknown\"" && has "でもよい）: gone（左が終了 1）、two（左が終了 1）"'
+ok pipe_left_sigpipe 'field sig "\"state\":\"ok\"" && field sig "\"out\":\"1\""'
+ok pipe_left_env_clean 'field leak "\"out\":\"[][][]\"" && field nest "\"state\":\"ok\""'
+ok pipe_left_observed_done 'has "できたと言える: sig、fine、leak、nest、lastok、endcat"'
+printf 'FROMENV=from-user-env\n' >"$T/compose/uenv.sh"   # export しない（svar 自身が読んだ値は子へ渡らない）
+BASH_ENV=$T/compose/uenv.sh run c_user_env <<'E'
+As t, plz.
+fromenv = sh("echo \"[${FROMENV-}]\"")
+E
+ok pipe_left_keeps_user_env 'field fromenv "\"out\":\"[from-user-env]\""'
 cd "$_cw" || exit 2
