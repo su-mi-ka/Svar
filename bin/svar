@@ -2400,6 +2400,7 @@ do_run() {
     WL[WAVE[i]]+="$i "
     for d in ${DREAD[i]-}; do READERS[d]+=" $i"; done
   done
+  [[ -n $FIX_EDITS ]] && fix_report run
   while ((fin < N)); do
     while ((TLOW < N)) && ((!TRIG[TLOW] || DONE[TLOW])); do ((TLOW++)); done
     star=-1
@@ -2808,7 +2809,6 @@ main() {
   if ((want_plan)); then ((SUBDEPTH)) && sub_holds; do_plan; exit 0; fi
   # パスワードを訊くのは根の svar だけ（子は親が確かめた人を受け継ぐ）/ only the root asks for the password
   ((HUMAN && !SUB_HUMAN)) && human_check
-  [[ -n $FIX_EDITS ]] && fix_report run
   do_run
 }
 # 0.18.0: 親の組（@tx）へ控えを渡す子か。渡し先は親の行の置き場。孫へは、子の行が改めて渡す

@@ -140,6 +140,14 @@ first = sh("touch checked-too-early")
 SVAR
 reject blocked
 grep -Fxq "${compact/\"run\"/\"blocked\"}" result || fail 'partial repair reported as executed'
+mkdir empty-resume
+for preflight in missing-resume empty-resume missing-tmp; do
+  if [[ $preflight == missing-tmp ]]; then TMPDIR="$work/missing-tmp" reject strict
+  else reject --again "$preflight" strict; fi
+  grep -Fxq '{"repair":{"mode":"auto","action":"blocked","changes":[{"line":3,"rule":"strict_python","selected":true}]}}' result ||
+    fail "$preflight reported a repair as executed"
+  [[ $(grep -c '^{"repair":' result) == 1 ]] || fail "$preflight reported a repair more than once"
+done
 cat > human <<'SVAR'
 As t, plz.
 Hello, world
