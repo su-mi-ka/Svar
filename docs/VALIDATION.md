@@ -29,6 +29,32 @@ Measured 2026-12-14. Interpreter SHA-256: f9b43ea727aa2acdb33b66ba0d051e60038e42
 Every number below was copied from a run of that interpreter (`bin/svar` of this commit, unchanged between the runs).
 Nothing from the 0.11.0 record is carried over.
 
+## 0.17.0: human rights (`As NAME, plz.`, then `Hello, world`)
+
+Measured 2026-12-15 with interpreter SHA-256 6266d290a048f45c5c37840c17fc1da2e2cbe2eac610fd9a6ebc0253a58c18e8.
+
+| Suite | Windows Git Bash 5.3.15 | WSL Bash 5.3.9, user | WSL Bash 5.3.9, root |
+|---|---|---|---|
+| tests/test.sh | 371 passed, 0 failed, 3 skipped | 308 passed, 0 failed, 0 skipped | 309 passed, 0 failed, 0 skipped |
+
+The three suites first ran side by side: Windows then failed chain_no_wall, the load-sensitive timing fence (0.12.0),
+and passed when run alone. tests/hello.sh gained 14 checks without a terminal (the chant after an actor line needs a
+terminal; the lines above it keep their reasons and `@idem` for `.again`; `human_from`; said twice; a late actor
+line; `Hello, world` inside a here-document or a `write` block is text; a child inherits human rights in the plan; a
+child of a line above it does not; a child that was not given the rights cannot say it after its own actor line;
+`--sub-human` without `--sub`) and 4 with a pseudo-terminal (root: the declared name stays, `sudo_user` and
+`human_from` are recorded, a child runs `@idem` without a reason; a child of a line above `Hello, world` is refused;
+user: three wrong passwords run nothing).
+
+Mutations: 10 new and the 6 earlier `Hello, world` ones, against a suite of tests/hello.sh alone, run as one Berylx
+step with Svar running the three machines side by side (76 seconds). Windows: 12 red, 4 green (`hello_no_sudo`, and the
+three that only the root terminal checks catch). WSL user: 13 red, 3 green (those three). WSL root: 15 red of 15
+(`hello_no_sudo` is not run as root: root's sudo asks no password).
+
+Not measured: the right password of a user whose sudo asks for one (tests/hello-sudo.sh gained cases P and Q for the
+chant after an actor line, run by hand with `HP=...`), and the Windows path, where `sudo_user` now comes from
+`wsl.exe -e id -un`.
+
 ## Functional suites
 
 | Suite | Windows Git Bash 5.3.15 | WSL Bash 5.3.9 |

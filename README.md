@@ -15,7 +15,7 @@ into the language:
 - **Text is never an argument.** Commands, blocks and data travel in files and pipes, so length, newlines, quotes and globbing cannot change them on the way.
 - **Independent steps run together.** Lines that do not read each other start in the same wave, `|*` fans one step out over the lines of an earlier output, and `@serve` keeps a process alive for later steps and manages its process group until the run ends.
 - **A step can write the next steps.** `gen | svar()` runs the statements another step wrote as one more Svar, with the same checks, and its lines join the voices as `run/name`. Fixed scripts are read, nested ones too, before the first line runs.
-- **A person can skip the ceremony.** A script that opens with `Hello, world` asks for the sudo password at the terminal; then the actor line and the reasons that Svar asks a program for are not needed.
+- **Human rights.** A person names themselves with `As NAME, plz.` like a program, then says `Hello, world`: sudo asks for the password at the terminal, and from that line on, children included, the reasons Svar asks a program for are not needed.
 - **A second run can reuse prior results.** `--again` keeps what was verified, re-checks what was only sent, and runs only what has to run.
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
@@ -127,8 +127,8 @@ The spaces around `=` are required: `name=value` is bash, `name = sh("...")` is 
 construct (a here-document, a quote, a `\` continuation, an unclosed `(` or `{`) belongs to bash even when it looks
 like a statement; Svar asks `bash -n` whether the chunk so far is complete.
 
-**A person at a terminal.** A file whose first statement is `Hello, world` (also `Hello,world`, `Hello, World.`) is a
-mixed script opened by a person, not by a program. See section 4.13.
+**A person at a terminal.** After the actor line, a line `Hello, world` (also `Hello,world`, `Hello, World.`,
+`Hello, world!`) raises the statements after it to human rights; a file may also open with it. See section 4.13.
 
 **Arguments.** Everything after the script is the script's arguments: `$1`, `$2`, `$@` in bash chunks and in
 `sh` and `wsl` calls (`py` and `node` do not receive them). Svar's own options come before the script. With no
@@ -253,7 +253,8 @@ characters at the end of a statement; a command or read-back with nothing in it 
 `write` without content; a pipe into a call that cannot read one; `--in` pointing at a directory that does not exist;
 a file that cannot be read; a `svar` call without exactly one script, or with an empty one; a fixed `svar` script that
 would itself be refused (the note names its line, nested scripts included); `Hello, world` without a terminal or
-without the sudo password; `Hello, world` in a script that a step wrote.
+without the sudo password; `Hello, world` said twice; `Hello, world` in a script that a step wrote, unless the `svar`
+line that runs it has human rights; an actor line that is not the first statement.
 
 ## 4. Running
 
@@ -393,29 +394,48 @@ three. The generated script needs no actor line: the actor is the parent's.
   `ok` do not run twice.
 - **Limits.** Nesting deeper than `SVAR_EXPAND_DEPTH` (8), or a script with more than `SVAR_EXPAND_MAX` (256) lines, is
   refused before any of it runs. `SVAR_PAR` applies inside each child. A `@serve` inside a child stops when the child ends.
-- `svar` cannot be used with `|*`, `@serve`, `@strict` or as a read-back. A generated script cannot say `Hello, world`.
+- `svar` cannot be used with `|*`, `@serve`, `@strict` or as a read-back. A generated script cannot say `Hello, world`;
+  it has human rights only when the `svar` line that runs it has them (4.13).
 
-### 4.13 A person at a terminal: `Hello, world`
+### 4.13 Human rights: `As NAME, plz.`, then `Hello, world`
 
 ```
-Hello, world
+As alice, plz.
+check = sh("git status --short")
+Hello, world!
 @idem tidy = sh("rm -f build/*.o")
 build = tidy.sh("make")
 ```
 
-The checks that ask a program to name itself and to explain its permissions are for programs. A person opens the script
-with `Hello, world` instead of `As NAME, plz.`:
+The checks that ask a program to name itself and to explain its permissions are for programs. A person should be able
+to write by human factors, without explaining their own permissions to themselves. So a person enters like anyone
+else, with a name, and then says `Hello, world` on a line of its own. The statements after it have human rights; the
+statements before it are a program's statements and keep the fences (`check` above still needs a reason for `@idem`).
 
 1. Standard input must be a terminal. A program started by a harness has none, and is refused before anything runs.
 2. sudo asks for the password at the terminal, every time (`sudo -k`: cached credentials are neither used nor left
    behind). The password never passes through Svar. On Windows, where `sudo.exe` asks for no password, Svar asks the
    sudo of WSL (run Git Bash in Windows Terminal, so WSL can reach the terminal).
-3. The actor is the user sudo confirmed (`id -un`); `summary.human` is `true`.
+3. The password is checked once, before any line runs, wherever `Hello, world` stands. If it is not confirmed, nothing
+   runs, not even the lines above it.
+4. The name stays the one declared (`As alice, plz.` gives `actor: "alice"`): the name is a label, the password
+   decides the rights. The user sudo confirmed is in `summary.sudo_user` (on Windows, the WSL user whose password was
+   checked), `summary.human` is `true`, and `summary.human_from` is the line of `Hello, world`. In `--plan`, each
+   statement with human rights carries `"human":true`.
+5. A `svar` line with human rights passes them to its child: the script it expands has human rights from its first
+   statement, records `human_from: 0` and the same `sudo_user`, and a `Hello, world` in it does nothing. The child of a
+   line above `Hello, world`, or of any program's script, still cannot say `Hello, world`. The rights travel on the
+   internal mark `--sub-human`, which Svar refuses without `--sub`. A program that forges Svar's internal marks goes
+   around the language as much as one that edits `bin/svar`; the boundary is the password at the root of the run.
+6. `Hello, world` may be said once in a script. The actor line is the first statement only: an `As NAME, plz.` later
+   in the file is refused before anything runs (0.16.0 ran it as a bash command `As` and failed with exit 127).
+7. A file may still open with `Hello, world` and no actor line: then the name is the user sudo confirmed, and `--as`
+   must name that user.
 
-Then the actor line, the reasons for `@idem` and `@pure`, and `@idem` for `.again(n)` are not required. Everything that
-keeps the results honest stays: unknown calls and names, empty commands, `@verify`, the four states, the reply. A script
-that a step wrote cannot say `Hello, world` (it was written by a program), so the checks stay inside expansions.
-`--plan` reads such a script without asking for the password, because it runs nothing.
+With human rights, the reasons for `@idem` and `@pure` and `@idem` for `.again(n)` are not required. Everything that
+keeps the results honest stays, for a person too: unknown calls and names, empty commands, `@verify`, the four states,
+the reply. Those fences protect the reader of the results, and a person reads results as well. `--plan` reads such a
+script without asking for the password, because it runs nothing.
 
 ### 4.14 Composition borrowed from berylx: `@hold`, `!.`, `@tx`, `--graph`
 
@@ -530,8 +550,8 @@ any is `unknown`, else `ok`), `actor`, `shebang`, `impl` (the bash that ran Svar
 
 `--plan` runs nothing and prints `{"plan":{"actor":...,"lines":[...]}}`: for each line its number, name, call, wave,
 the lines it waits for and its effect, plus `"bash":true` for a chunk, `"each":"receiver"` for `|*`, `"serve":true`,
-`literal` (3.4), and `expands` for a `svar` line (the child's plan, or `"at run"`). A script opened with `Hello, world`
-has `"human":true`.
+`literal` (3.4), and `expands` for a `svar` line (the child's plan, or `"at run"`). A script with `Hello, world`
+has `"human":true` and `"human_from"` (its line), and each statement after it has `"human":true`.
 
 ### 5.4 Brief replies: `--brief`
 
@@ -649,7 +669,7 @@ Inside a `|*` item: `SVAR_ITEM`, `SVAR_INDEX`.
 | Generates commands and runs them unchecked | `svar`: generated statements are parsed and run with every check; a fixed script is read before anything runs |
 | Reports a parent step as done while a generated step failed | The `svar` line is `ok` only when the child's exit code and its records agree |
 | Recurses without end | `SVAR_EXPAND_DEPTH` and `SVAR_EXPAND_MAX`, checked before the child runs anything |
-| Pretends to be the person | `Hello, world` needs a terminal and the sudo password, now; a generated script cannot say it |
+| Pretends to be the person | `Hello, world` needs a terminal and the sudo password, now; a generated script cannot say it, and has human rights only when a line with them runs it |
 
 ## 10. Platforms
 
@@ -714,6 +734,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.14.0 | From berylx: `@hold(name)` keeps lines that share a resource apart (`@hold(*)` runs alone); `receiver!.call` and `receiver !| call` pick a failed line up with its error (never an `unknown` one); `@tx(group)` puts the group's writes in place only when every line of it is `ok`, with `{name.staged}` to check them first; `--graph` draws the tree as Mermaid |
 | 0.15.0 | `@tx` writes go through `@expect` / `@reject` (held and put in place); a group is put in place only when no other running line holds a resource of its writes (`@hold(*)`: nothing runs, nothing new starts while it waits). The reply names an `sh` / `wsl` line that pipes into `tail`, `head`, `grep`, `wc` and the like and has no success condition apart from "done": a failure on the left of the pipe would not show in its state |
 | 0.16.0 | An `sh` line reads the exit codes of the last pipeline it ran, through an EXIT trap set by `BASH_ENV` (the script text and its line numbers are untouched). If it exited 0 while a command on the left of that pipeline did not (141, SIGPIPE, aside), it is `unknown`, not `ok`: Svar cannot tell a failure from `grep` finding nothing. `@strict`, `@expect`, `@reject` and `@verify` still decide when written. When every `|` in the text belongs to that pipeline, the shape warning is dropped; pipelines inside functions or `( )`, scripts that set their own EXIT trap, and `wsl` lines keep the warning. The shape warning now also sees `| cat` at the end of a line (0.15.0 missed it). The caller's `BASH_ENV` is still sourced, and none of the trap's variables reach child processes |
+| 0.17.0 | Human rights. A person enters with `As NAME, plz.` and raises the statements after `Hello, world` to human rights; the statements before it keep the fences. The password is checked once, before anything runs; the declared name stays, and the user sudo confirmed is `summary.sudo_user` (on Windows the WSL user whose password was checked; the old form now names that user too). A `svar` line with human rights passes them to its child. `Hello, world` said twice, and an actor line that is not the first statement, are refused before anything runs (0.16.0 ran a late `As NAME, plz.` as the bash command `As`) |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

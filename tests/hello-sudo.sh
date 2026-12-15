@@ -91,6 +91,16 @@ printf 'Hello, world\nx = sh("touch child_ran")\n' >hello.gen
 run_tty m "$PW" "bash $S h.svar"
 chk M_child_cannot_chant '((RC == 1)) && [[ ! -e child_ran ]] && [[ $O == *"cannot say Hello, world"* ]]'
 
+# P: 名乗りの後の Hello, world。名前は名乗ったまま、確かめた人は sudo_user、上の行は柵が残り、子へ受け継ぐ（0.17.0）
+mk p 'As someone, plz.\nHello, world!\nt = sh("touch ran")\n@idem r = sh("echo no-reason").again(1)\ng = read("kid.txt")\nk = g | svar()\n'
+printf 'Hello, world\n@idem x = sh("touch kid_ran")\n' >kid.txt
+run_tty p "$PW" "bash $S h.svar"
+chk P_after_actor '((RC == 0)) && [[ -e ran && -e kid_ran ]] && [[ $O == *"\"actor\":\"someone\""* && $O == *"\"sudo_user\":\"$ME\""* && $O == *"\"human_from\":2"* ]]'
+# Q: 名乗りの後でも、外れたパスワードなら上の行も含めて一行も走らせない
+mk q 'As someone, plz.\nt0 = sh("touch above")\nHello, world\nt = sh("touch ran")\n'
+run_tty q "$W3" "bash $S h.svar"
+chk Q_after_actor_wrong '((RC == 2)) && [[ ! -e ran && ! -e above ]]'
+
 # K: パスワードが、出力にも作業の置き場にも残っていない
 cd "$R"
 # svar の記録（作業の置き場）と、svar が出した JSON の行。疑似端末の記録の一行目は、先打ちした字を端末が映した物で、svar の記録ではない

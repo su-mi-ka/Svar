@@ -104,7 +104,8 @@ OUT=$(bash "$SVAR" "$T/c_tx3.svar"); RC=$?
 ok tx_serve_refused '((RC == 2)) && has "@serve の行に @tx は付けられない"'
 
 # --- 図: 同じ木を Mermaid の図として読む（走らせない） ---
-printf 'As t, plz.\nt0 = sh("touch ran.txt")\n' >>"$T/c_rescue.svar"
+# 足すのは文だけ（二つ目の As 名前, plz. は 0.17.0 から読む前に断る）/ append the statement only: a second actor line is refused
+printf 't0 = sh("touch ran.txt")\n' >>"$T/c_rescue.svar"
 OUT=$(bash "$SVAR" --graph "$T/c_rescue.svar"); RC=$?
 ok graph_edges '((RC == 0)) && has "flowchart TD" && has "L0 -- \"!.\" --> L1" && has "L0 -- \"!|\" --> L2" && has "L4 -- \"!.\" --> L5"'
 ok graph_no_run '[[ ! -e ran.txt ]]'

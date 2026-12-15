@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.16.0
+SVAR_VERSION=0.17.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -50,9 +50,14 @@ case ${OSTYPE:-} in msys*|cygwin*) ONWIN=1 ;; *) ONWIN=0 ;; esac
 # 展開（svar の呼び出し）: 入れ子の深さ・子の作業の置き場・名前の頭・前の走りの置き場・上で走り直した行
 # Expansion (the svar call): nesting depth, the child's work directory, the name prefix, the earlier run, the line above that ran again
 SUBDEPTH=0 SUB_W='' NS='' AGAIN_STALE='' SUBAGAIN='' SUBSTALE='' XATT=0
-# 人間の詠唱（Hello, world）: 端末の前の人が sudo のパスワードで名乗った記術か・その行・それまでに渡された名乗り
-# A person's chant (Hello, world): set when a person at a terminal opened the script with it; its line; any actor given before
-HUMAN=0 HELLO_LNO=0 ACTOR_GIVEN=''
+# 人間権限（Hello, world）: 端末の前の人が sudo のパスワードで上がった記術か・その行・それまでに渡された名乗り・
+# 人間権限が始まる文の番号（それより前の文は名乗ったプログラムのまま）・名乗りの後で上がったか（名前を残す）・sudo が確かめた利用者
+# Human rights (Hello, world): set when a person at a terminal said it and sudo confirmed the password; its line; any
+# actor given before; the first statement with human rights (statements before it keep the fences); whether it came
+# after an actor line (the name stays); the user sudo confirmed
+HUMAN=0 HELLO_LNO=0 ACTOR_GIVEN='' HUMAN_FROM=0 HELLO_KEEPS_ACTOR=0 HUMAN_ACCT=''
+# 人間権限の行が起こした子か（親が sudo で確かめた人の名前を受け取る）/ a child started by a line with human rights
+SUB_HUMAN=0
 # 自分の道。svar の呼び出しは、同じ bash で同じ svar をもう一つ起こす / this file, started again by the svar call
 SVAR_SELF=${BASH_SOURCE[0]}
 [[ $SVAR_SELF == /* || $SVAR_SELF =~ ^[A-Za-z]:[\\/] ]] || SVAR_SELF=$PWD/$SVAR_SELF
@@ -96,10 +101,13 @@ declare -A MSG_EN=(
   [parse_svar_empty]='The svar script contains only blank lines or comments. Expected statements to expand.'
   [parse_svar_invalid]='The svar script on this line would be refused before running (its line %s): %s'
   [parse_verify_svar]='@verify cannot use svar. Check the result with sh, wsl, py, node or read.'
-  [parse_hello_tty]='Hello, world is for a person at a terminal, and standard input is not a terminal. Nothing ran. A program names itself with As NAME, plz.'
+  [parse_hello_tty]='Hello, world is for a person at a terminal, and standard input is not a terminal. Nothing ran. A program names itself with As NAME, plz. and does not say Hello, world.'
+  [parse_hello_twice]='Hello, world may be said once in a script (line %s said it). Nothing ran.'
+  [parse_actor_late]='The actor line (As NAME, plz.) must be the first statement: write it before Hello, world. Nothing ran.'
   [parse_hello_nosudo]='Hello, world needs sudo to check the password, and none was found (on Windows, Svar asks the sudo of WSL). Nothing ran.'
   [parse_hello_denied]='The sudo password for Hello, world was not confirmed. Nothing ran.'
-  [parse_hello_child]='A script written by a step cannot say Hello, world. Only a person at a terminal can.'
+  [parse_hello_child]='A script written by a step cannot say Hello, world. Only a person at a terminal can (a svar line after Hello, world passes human rights to its child).'
+  [rt_sub_human_alone]='--sub-human is used by the svar call together with --sub. Nothing ran.'
   [parse_strict_call]='@strict supports only sh and wsl.'
   [parse_empty_command]='The command contains only blank lines or comments. Expected a command to run.'
   [parse_verify_say]='@verify cannot use say because it always succeeds without checking the result.'
@@ -217,8 +225,9 @@ Usage: svar [--as NAME] [--in DIR] [--again WORK] [--plan|--graph] [--brief] FIL
 
 A mixed script starts with: As NAME, plz.
 Without that declaration the script runs as one Bash block. Supply --as or SVAR_AS.
-A person at a terminal may start with Hello, world instead: sudo checks the
-password, and the actor line, reasons and @idem for .again are not required.
+A person at a terminal raises the lines after Hello, world to human rights: sudo
+checks the password, and reasons and @idem for .again are not required there.
+As NAME, plz. then Hello, world keeps the name; Hello, world alone takes the user sudo confirmed.
 Adjacent Bash lines share a shell. A named step starts a new block boundary.
 Script arguments are available to Bash blocks, sh and wsl.
   name = call("argument")
@@ -280,10 +289,13 @@ declare -A MSG_JA=(
   [parse_svar_empty]='svar の記術に中身が無い（空の行と注釈だけ）。展開して走る物が無い'
   [parse_svar_invalid]='この行の svar の記術は、走らせる前に断られる（その %s 行目）: %s'
   [parse_verify_svar]='@verify に svar は使えない（確かめは sh・wsl・py・node・read で）'
-  [parse_hello_tty]='「Hello, world」は端末の前の人間の名乗り。標準入力が端末ではないので、一行も走らせない（プログラムは As 名前, plz. で名乗る）'
+  [parse_hello_tty]='「Hello, world」は端末の前の人間が人間権限に上がる行。標準入力が端末ではないので、一行も走らせない（プログラムは As 名前, plz. で名乗るだけで、Hello, world は言わない）'
+  [parse_hello_twice]='「Hello, world」は一つの記術に一度だけ（%s 行目で言っている）。一行も走らせない'
+  [parse_actor_late]='名乗り（As 名前, plz.）は最初の文だけ。Hello, world より前に書く。一行も走らせない'
   [parse_hello_nosudo]='「Hello, world」は sudo でパスワードを確かめる。sudo が見つからない（Windows では WSL の sudo に訊く）。一行も走らせない'
   [parse_hello_denied]='「Hello, world」の sudo のパスワードが確かめられなかった。一行も走らせない'
-  [parse_hello_child]='行が書いた記術は「Hello, world」と名乗れない（名乗れるのは端末の前の人間だけ）'
+  [parse_hello_child]='行が書いた記術は「Hello, world」と名乗れない（名乗れるのは端末の前の人間だけ。Hello, world の後ろの svar の行は、子へ人間権限を渡す）'
+  [rt_sub_human_alone]='--sub-human は svar の呼び出しが --sub と一緒に使う印。一行も走らせない'
   [parse_strict_call]='@strict は sh・wsl だけ'
   [parse_empty_command]='中身の無い命令（空の行と注釈だけ）。走っても何も確かめないので、ok と言わせない'
   [parse_verify_say]='@verify に say は使えない（いつも通る読み戻しは、何も確かめていない）'
@@ -401,8 +413,9 @@ declare -A MSG_JA=(
 
 混ぜた記術の最初の文は As 名前, plz. です。
 この名乗りの行がなければ素の bash を一つの塊で走らせます。--as か SVAR_AS で名乗ります。
-端末の前の人間は代わりに Hello, world で始められます。sudo がパスワードを確かめ、
-名乗りの行・許しの理由・.again の @idem が要らなくなります。
+端末の前の人間は Hello, world の行で人間権限に上がります。sudo がパスワードを確かめ、
+その後ろの行では許しの理由と .again の @idem が要らなくなります。
+As 名前, plz. の後に Hello, world なら名前はそのまま、Hello, world だけなら sudo が確かめた人の名前になります。
 連続する bash の行は同じ殻で動き、名前つきの行で塊が分かれます。
 記術の後ろの引数は bash の塊、sh、wsl に渡ります。
   名 = 呼び出し("文字")
@@ -836,8 +849,9 @@ staged_ok() { [[ ${KIND[$1]} == write && -n ${TX[$1]} ]] || fail2_msg "$LNO" par
 # svar_check 行 — 子の svar に --plan で読ませる。断られたら、その訳（子の行番号と文）を添えて親も止まる
 # svar_check LINE — let a child Svar read the script with --plan; if it refuses, stop here with its line and reason
 svar_check() {
-  local i=$1 res rc l cl='' cn='' plan=''
-  res=$(printf '%s\n' "${ARG[i]}" | SVAR_LANG=$display_lang "$BASH" "$SVAR_SELF" --plan --sub "$((SUBDEPTH + 1))" '' '' --as "$ACTOR" - 2>&1)
+  local i=$1 res rc l cl='' cn='' plan='' hu=()
+  ((HUMAN && i >= HUMAN_FROM)) && hu=(--sub-human "${HUMAN_ACCT:-?}")
+  res=$(printf '%s\n' "${ARG[i]}" | SVAR_LANG=$display_lang "$BASH" "$SVAR_SELF" --plan --sub "$((SUBDEPTH + 1))" '' '' "${hu[@]}" --as "$ACTOR" - 2>&1)
   rc=$?
   while IFS= read -r l; do
     [[ $l == '{"plan":'* ]] && plan=$l
@@ -913,6 +927,9 @@ load() {
   # 行を並びに読んでから順に進む（塊 <<区切り は、続く行をその場で読み進めるので）
   mapfile -t SRC <<<"$text"
   SRCI=0
+  # 人間権限の行が起こした子は、最初の文から人間権限（パスワードは親が確かめた）
+  # A child started by a line with human rights has them from its first statement (the parent checked the password)
+  ((SUB_HUMAN)) && HUMAN=1 HUMAN_FROM=0 HELLO_KEEPS_ACTOR=1
   while ((SRCI < ${#SRC[@]})); do
     raw=${SRC[SRCI]}; ((SRCI++)); LNO=$SRCI
     LINE=$raw
@@ -924,11 +941,13 @@ load() {
       [[ $LINE == '#'* ]] && continue
       started=1
       if [[ $LINE =~ $RE_HELLO ]]; then
-        # 行が書いた記術は人間を名乗れない / a script that a step wrote cannot claim to be a person
+        # 行が書いた記術は人間を名乗れない。人間権限の行が起こした子は、もう人間なので何もしない
+        # a script that a step wrote cannot claim to be a person; a child of a line with human rights already is one
+        ((SUB_HUMAN)) && continue
         ((SUBDEPTH)) && fail2_msg "$LNO" parse_hello_child
         # 人間の詠唱。名乗りの代わり。名前は走らせる前に sudo が確かめた人になる（human_check）
         # A person's chant, in place of the actor line. The actor becomes the person sudo confirms (human_check)
-        HUMAN=1 HELLO_LNO=$LNO ACTOR_GIVEN=$ACTOR
+        HUMAN=1 HELLO_LNO=$LNO ACTOR_GIVEN=$ACTOR HUMAN_FROM=0
         ACTOR=$(id -un 2>/dev/null) || ACTOR=human
         continue
       fi
@@ -965,6 +984,21 @@ load() {
       # 印の読みの誤りは印の行を指し、文の名前から先は文の行に戻す / mark errors point at the mark line
       STMT_LNO=$LNO LNO=$ANNO_LNO
       flush_bare; POS=0; parse_stmt
+      continue
+    fi
+    if [[ $LINE =~ $RE_HELLO || $LINE =~ $RE_ACTOR ]] && bare_complete; then
+      # 名乗りは最初の文だけ（後ろに書いた As を、素の bash の命令として走らせない）
+      # The actor line is the first statement only (a later As line is not run as a bash command)
+      [[ $LINE =~ $RE_ACTOR ]] && fail2_msg "$LNO" parse_actor_late
+      # 名乗りの後の Hello, world: ここから後ろの文が人間権限。前の文は名乗ったプログラムのまま、柵も残る。
+      # パスワードは、どの行も走らせる前に一度だけ確かめる（human_check）
+      # Hello, world after the actor line: the statements after it have human rights; those before keep the fences.
+      # The password is checked once, before any line runs (human_check)
+      ((SUB_HUMAN)) && continue
+      ((!SUBDEPTH)) || fail2_msg "$LNO" parse_hello_child
+      ((!HUMAN)) || fail2_msg "$LNO" parse_hello_twice "$HELLO_LNO"
+      flush_bare
+      HUMAN=1 HELLO_LNO=$LNO HUMAN_FROM=$N HELLO_KEEPS_ACTOR=1
       continue
     fi
     if is_stmt "$LINE" && bare_complete; then
@@ -1089,7 +1123,8 @@ run_call() {
         old=$sw.$((++XATT))
         mv -- "$sw" "$old" 2>/dev/null && compgen -G "$old/*.name" >/dev/null && prev=$old
       fi
-      local runner=("$BASH" "$SVAR_SELF" --sub "$((SUBDEPTH + 1))" "$sw" "$NS$nm/" --as "$ACTOR")
+      local runner=("$BASH" "$SVAR_SELF" --sub "$((SUBDEPTH + 1))" "$sw" "$NS$nm/" --as "$ACTOR") hi=${IDX[$nm]}
+      ((HUMAN && hi >= HUMAN_FROM)) && runner+=(--sub-human "$HUMAN_ACCT")
       [[ -n $dir ]] && runner+=(--in "$dir")
       if [[ -n $prev ]]; then runner+=(--again "$prev"); [[ -n $SUBSTALE ]] && runner+=(--again-stale "$SUBSTALE"); fi
       ((SVAR_BRIEF)) && runner+=(--brief)
@@ -1853,7 +1888,7 @@ do_graph() {
 do_plan() {
   local i d ws n ef out a s
   jset a "$ACTOR"; jset s "$SHEBANG"
-  local hj=''; ((HUMAN)) && hj='"human":true,'
+  local hj=''; ((HUMAN)) && hj="\"human\":true,\"human_from\":$HELLO_LNO,"
   printf '{"plan":{"actor":%s,"shebang":%s,%s"lines":[' "$a" "$s" "$hj"
   for ((i = 0; i < N; i++)); do
     ws=''
@@ -1863,6 +1898,7 @@ do_plan() {
     if ((EACH[i])); then local ej; jset ej "${NAME[RECV[i]]}"; sj+=",\"each\":$ej"; fi
     if [[ -n ${IN[i]} ]]; then local ij; jset ij "${IN[i]}"; sj+=",\"in\":$ij"; fi
     ((ISBASH[i])) && sj+=",\"bash\":true"
+    ((HUMAN && i >= HUMAN_FROM)) && sj+=",\"human\":true"
     [[ -n ${SVK[i]} ]] && sj+=",\"serve\":true"
     ((RESC[i])) && sj+=",\"rescue\":true"
     if [[ -n ${TX[i]} ]]; then local tj; jset tj "${TX[i]}"; sj+=",\"tx\":$tj"; fi
@@ -2159,11 +2195,12 @@ do_run() {
   local obs; printf -v obs '%(%Y-%m-%dT%H:%M:%S%z)T' -1
   local cj aj=''; jset cj "${SVAR_IN:-$PWD}"
   ((${#SARGS[@]})) && aj+=",\"args\":${#SARGS[@]}"
-  ((HUMAN)) && aj+=',"human":true'
+  local uj=''; jset uj "$HUMAN_ACCT"
+  ((HUMAN)) && aj+=",\"human\":true,\"human_from\":$HELLO_LNO,\"sudo_user\":$uj"
   if [[ -n $AGAIN_FROM ]]; then local gj; jset gj "$AGAIN_FROM"; aj+=",\"again\":$gj"; fi
   if ((SVAR_BRIEF)); then
     local bj=''; [[ -n $AGAIN_FROM ]] && bj=",\"again\":$gj"
-    ((HUMAN)) && bj+=',"human":true'
+    ((HUMAN)) && bj+=",\"human\":true,\"human_from\":$HELLO_LNO,\"sudo_user\":$uj"
     printf '{"reply":{"text":%s},"summary":{"state":"%s","actor":%s,"work":%s%s}}\n' "$txt" "$state" "$a" "$wj" "$bj"
   else
   printf '{"reply":{"text":%s},"summary":{"state":"%s","actor":%s,"shebang":%s,"impl":"bash %s","work":%s,"cwd":%s%s,"lines":{%s},"observed":"%s"}}\n' \
@@ -2273,12 +2310,20 @@ human_check() {
   for su in /usr/bin/sudo /bin/sudo /usr/local/bin/sudo ''; do [[ -n $su && -x $su ]] && break; done
   if [[ -n $su ]]; then
     "$su" -k -p "$p" true || fail2_msg "$HELLO_LNO" parse_hello_denied
+    me=$(id -un 2>/dev/null) || me=human
   elif ((ONWIN)) && type -P wsl.exe >/dev/null; then
     wsl.exe ${SVAR_WSL_DISTRO:+-d "$SVAR_WSL_DISTRO"} -e sudo -k -p "$p" true || fail2_msg "$HELLO_LNO" parse_hello_denied
+    # パスワードを確かめたのは WSL の利用者（Git Bash の id -un は Windows の利用者で、確かめた人ではない）
+    # The password was checked for the WSL user (id -un in Git Bash is the Windows user, not the one confirmed)
+    me=$(wsl.exe ${SVAR_WSL_DISTRO:+-d "$SVAR_WSL_DISTRO"} -e id -un 2>/dev/null); me=${me%$'\r'}
+    [[ -n $me ]] || me=human
   else
     fail2_msg "$HELLO_LNO" parse_hello_nosudo
   fi
-  me=$(id -un 2>/dev/null) || me=human
+  HUMAN_ACCT=$me
+  # 名乗りの後で上がった時は、名前は名乗ったまま（名前は札で、権限はパスワードが決める）
+  # After an actor line the name stays: the name is a label, the password decides the rights
+  ((HELLO_KEEPS_ACTOR)) && return 0
   [[ -z $ACTOR_GIVEN || $ACTOR_GIVEN == "$me" ]] || fail2_msg "$HELLO_LNO" parse_actor_conflict "$ACTOR_GIVEN" "$me"
   ACTOR=$me
 }
@@ -2321,6 +2366,9 @@ main() {
       --plan) want_plan=1; ((n++)) ;;
       --graph) want_plan=2; ((n++)) ;;
       --brief) SVAR_BRIEF=1; ((n++)) ;;
+      --sub-human)
+        ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
+        ((n++)); SUB_HUMAN=1 HUMAN_ACCT=${!n}; ((n++)) ;;
       --as|--again|--in|--again-stale)
         ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
         ((n++))
@@ -2342,12 +2390,14 @@ main() {
   shift $((n - 1))
   SARGS=("$@")
   ((SUBDEPTH > SVAR_EXPAND_DEPTH)) && fail2_msg 0 rt_expand_depth "$SVAR_EXPAND_DEPTH"
+  ((SUB_HUMAN && !SUBDEPTH)) && fail2_msg 0 rt_sub_human_alone
   check_in
   load "$script"
   ((SUBDEPTH && N > SVAR_EXPAND_MAX)) && fail2_msg 0 rt_expand_max "$N" "$SVAR_EXPAND_MAX"
   if ((want_plan == 2)); then do_graph; exit 0; fi
   if ((want_plan)); then do_plan; exit 0; fi
-  ((HUMAN)) && human_check
+  # パスワードを訊くのは根の svar だけ（子は親が確かめた人を受け継ぐ）/ only the root asks for the password
+  ((HUMAN && !SUB_HUMAN)) && human_check
   do_run
 }
 if [[ $SVAR_BRIEF != 0 && $SVAR_BRIEF != 1 ]]; then

@@ -157,6 +157,16 @@ declare -A WHY=(
   [hello_reason_always]='Hello, world が無くても、許しの理由を求めない'
   [hello_again_always]='Hello, world が無くても、.again に @idem を求めない'
   [hello_plan_flag]='計画に、人間が名乗ったことを出さない'
+  [hello_up_no_check]='名乗りの後の Hello, world では、端末も sudo のパスワードも確かめない'
+  [hello_up_retro]='Hello, world より前の行まで人間権限にする'
+  [hello_up_twice]='Hello, world を二度言わせる'
+  [hello_up_child_ok]='受け継いでいない子にも、名乗りの後の Hello, world を言わせる'
+  [hello_up_heredoc]='bash の塊の途中（ヒアドキュメント）の Hello, world まで昇格と読む'
+  [actor_late_ok]='Hello, world の後ろの As 名前, plz. を断らない'
+  [sub_human_alone]='--sub-human を、svar の呼び出しの外（--sub なし）でも受ける'
+  [sub_human_all_lines]='Hello, world より前の行の子にも人間権限を渡す（端末のある root の柵でだけ赤になる）'
+  [hello_up_rename]='名乗りの後で上がっても、名前を sudo が確かめた人に替える（端末のある root の柵でだけ赤になる）'
+  [hello_up_no_record]='返事に、sudo が確かめた人と人間権限の始まりを出さない（端末のある root の柵でだけ赤になる）'
 )
 swap() { # swap ファイル 元の字 新しい字 — 正規表現を使わずに、最初の一か所を置き換える。当たらなければ 1
   local s; s=$(cat "$1"; printf x); s=${s%x}
@@ -320,7 +330,17 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     hello_child_ok) swap "$f" '        ((SUBDEPTH)) && fail2_msg "$LNO" parse_hello_child' '        :' ;;
     hello_reason_always) swap "$f" '  if ((HUMAN)) && [[ ${LINE:POS:1} != '"'('"' ]]; then msg rt_human_reason' '  if true && [[ ${LINE:POS:1} != '"'('"' ]]; then msg rt_human_reason' ;;
     hello_again_always) swap "$f" '((IDEM[i] || HUMAN)) || fail2_msg' 'true || fail2_msg' ;;
-    hello_plan_flag) swap "$f" "((HUMAN)) && hj='\"human\":true,'" ':' ;;
+    hello_plan_flag) swap "$f" '((HUMAN)) && hj="\"human\":true,\"human_from\":$HELLO_LNO,"' ':' ;;
+    hello_up_no_check) swap "$f" '((HUMAN && !SUB_HUMAN)) && human_check' '((HUMAN && !SUB_HUMAN && !HELLO_KEEPS_ACTOR)) && human_check' ;;
+    hello_up_retro) swap "$f" 'HUMAN=1 HELLO_LNO=$LNO HUMAN_FROM=$N HELLO_KEEPS_ACTOR=1' 'HUMAN=1 HELLO_LNO=$LNO HUMAN_FROM=0 HELLO_KEEPS_ACTOR=1' ;;
+    hello_up_twice) swap "$f" '((!HUMAN)) || fail2_msg "$LNO" parse_hello_twice "$HELLO_LNO"' ':' ;;
+    hello_up_child_ok) swap "$f" '((!SUBDEPTH)) || fail2_msg "$LNO" parse_hello_child' ':' ;;
+    hello_up_heredoc) swap "$f" 'if [[ $LINE =~ $RE_HELLO || $LINE =~ $RE_ACTOR ]] && bare_complete; then' 'if [[ $LINE =~ $RE_HELLO || $LINE =~ $RE_ACTOR ]]; then' ;;
+    actor_late_ok) swap "$f" '[[ $LINE =~ $RE_ACTOR ]] && fail2_msg "$LNO" parse_actor_late' ':' ;;
+    sub_human_alone) swap "$f" '((SUB_HUMAN && !SUBDEPTH)) && fail2_msg 0 rt_sub_human_alone' ':' ;;
+    sub_human_all_lines) swap "$f" '((HUMAN && hi >= HUMAN_FROM)) && runner+=' '((HUMAN)) && runner+=' ;;
+    hello_up_rename) swap "$f" '((HELLO_KEEPS_ACTOR)) && return 0' ':' ;;
+    hello_up_no_record) swap "$f" '((HUMAN)) && aj+=",\"human\":true,\"human_from\":$HELLO_LNO,\"sudo_user\":$uj"' '((HUMAN)) && aj+=",\"human\":true"' ;;
     locale_lost) swap_all "$f" 'if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi' ':' ;;
     *) echo "知らない壊し方: $1"; return 1 ;;
   esac || { echo "壊せなかった（置き換えが当たらない）: $1"; return 1; }
@@ -328,7 +348,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
   bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
   return 0
 }
-ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost tx_expect_skip tx_commit_unheld resv_ignored piped_as_done pipe_left_off pipe_left_sigpipe pipe_left_env_leak pipe_left_user_env pipe_left_shape_newline pipe_left_observed_any'
+ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag hello_up_no_check hello_up_retro hello_up_twice hello_up_child_ok hello_up_heredoc actor_late_ok sub_human_alone sub_human_all_lines hello_up_rename hello_up_no_record anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost tx_expect_skip tx_commit_unheld resv_ignored piped_as_done pipe_left_off pipe_left_sigpipe pipe_left_env_leak pipe_left_user_env pipe_left_shape_newline pipe_left_observed_any'
 red=0 green=0 miss=0 MISSED=() GREEN=()
 for k in ${SVAR_MUT:-$ALL}; do
   mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }
@@ -347,6 +367,8 @@ printf '\n壊した %s 通りのうち 赤 %s / 緑 %s / 壊せなかった %s�
 ((green)) && printf '緑: %s\n' "${GREEN[*]}"
 unexpected=0
 for k in "${GREEN[@]}"; do
+  # 端末のある root の柵でだけ赤になる壊し方（root でない機体では緑が正しい）/ red only under the root terminal checks
+  if ((EUID != 0)); then case $k in sub_human_all_lines|hello_up_rename|hello_up_no_record) continue ;; esac; fi
   case "${OSTYPE:-}:$k" in
     msys*:no_link|cygwin*:no_link|msys*:hello_no_sudo|cygwin*:hello_no_sudo) ;;
     linux*:wsl_argv|linux*:space_class|linux*:no_edge|linux*:no_native|linux*:no_hop|linux*:path_raw|linux*:clip_units|linux*:arr_copy|linux*:wpath_c) ;;
