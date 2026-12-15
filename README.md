@@ -29,7 +29,7 @@ On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\sva
 
 Running a Svar file or stdin applies parser-recognized syntax repairs by default. A clean script produces the usual execution records. If Svar corrects syntax, it adds a JSON Lines `repair` record with the physical line and rule for each applied change. The input file stays intact. Use `--no-auto` or `SVAR_AUTO=0` to require the original syntax. Explicit `--auto` turns repair on even with that environment setting.
 
-For clients that parse JSON Lines, `repair.changes` contains `line`, `rule`, and `selected: true`. If another error prevents execution, `repair.action` is `blocked` and Svar exits with status 2. Once execution starts, use the step records and process exit status to determine the outcome.
+For clients that parse JSON Lines, each entry in the execution record's `repair.changes` contains `line`, `rule`, and `selected: true`. If Svar has recognized a repair and subsequently refuses the program before it starts, it reports `repair.action: "blocked"`. A syntax refusal exits 2. A refusal before any repair is recognized can have just an error record. The `"run"` action means execution setup succeeded. The test itself can still return a nonzero code and leave an `err` in the trace.
 
 Use `svar --auto --plan script.svar` or `svar --auto --graph script.svar` to inspect the dependencies an ordinary run would use after syntax repair. Each prints its usual output (one plan JSON record or a Mermaid graph) without executing any steps. Plain `--plan` and `--graph` read the original syntax. Expanded child scripts keep their usual syntax checks.
 
@@ -45,6 +45,57 @@ Use `svar --fix script.svar` to preview corrections and suggestions, with the so
 A write’s exit status describes the whole step. Earlier changes made inside a Python or shell call can survive a later failure. Put recovery on the step whose effects it can reverse. If a later check also needs recovery, give that case its own handler. A failed read-back is `unknown` and does not select an error rescue.
 
 Repairs use parsed Svar tokens. Bash, quoted command text, heredoc contents and plugin code stay under their own language rules. Additional parse errors block execution. `repair.source` uses the parser’s normalized LF line endings.
+
+To check a normalization on a deterministic example, apply the reported execution repairs to a separate copy and run it with `--no-auto` against the same initial inputs in a fresh directory. Compare the dependency edges, named outcomes, command output and changed files. Timestamps, temporary paths and the automatic repair notice belong to the individual run. A review suggestion can change a dependency or which branch runs, so it requires its own comparison.
+
+### Develop with a failing test, then resume
+
+In an empty directory, save the following as `development.svar`. This example uses Bash, Svar 0.21.1 on `PATH`, and Python 3. The index step appends a line to a file, so its contents will tell you how many times that step actually ran.
+
+```svar
+As Author, plz.
+index = sh("printf 'index built\\n' >> index.log")
+@strict @pure("reads only the example under test") check = py <<'PY'
+from pathlib import Path
+import sys
+value = Path("sample.txt").read_text(encoding="utf-8").strip()
+if value != "42":
+    print(f"expected 42, got {value}", file=sys.stderr)
+    sys.exit(7)
+print(value)
+PY
+report = check.say("check={_.state}, code={_.code}")
+passed = check?.say("test passed")
+```
+
+```bash
+printf '41\n' > sample.txt
+svar --auto --plan development.svar
+svar --auto --graph development.svar
+status=0
+svar development.svar > first.jsonl || status=$?
+printf 'First exit: %s\n' "$status"
+```
+
+The plan puts `index` and `check` in wave 0. The graph shows two different edges from `check` to wave 1. Neither inspection creates `index.log`. When executed, Auto removes the shell-only `@strict` from the Python call on line 3. Python still sees the value `41`, writes `expected 42, got 41` to stderr and exits 7. Svar exits **1**. The ordinary receiver lets `report` record the failure; the success guard keeps `passed` from claiming the test passed.
+
+Correct the input and resume from the directory named in the first run's final JSON record. Leave `development.svar` as written.
+
+```bash
+previous=$(python3 -c 'import json; print(json.loads(open("first.jsonl", encoding="utf-8").readlines()[-1])["summary"]["work"])')
+printf '42\n' > sample.txt
+svar --again "$previous" development.svar > second.jsonl
+wc -l < index.log
+```
+
+| Step | First run, exit 1 | Resumed run, exit 0 |
+|---|---|---|
+| `index` | `ok`, appended one line | `ok`, `reused: true`. The file still has one line. |
+| `check` | `err`, code 7 | `ok`, code 0, output `42` |
+| `report` | `ok`, output `check=err, code=7` | `ok`, output `check=ok, code=0` |
+| `passed` | `skipped` | `ok`, output `test passed` |
+
+The first run's trace still contains the failed test. Resumption retries an `err` line, so the test reads the corrected file. Changes to arbitrary external files do not by themselves invalidate a previously successful step. Section 4.8 describes how to declare and check external effects.
 
 ## Contents
 
@@ -469,9 +520,16 @@ script without asking for the password, because it runs nothing.
 
 ### 4.14 Composition borrowed from berylx: `@hold`, `!.`, `@tx`, `--graph`
 
-Svar reads a script into one tree of lines and the relations between them (receivers, `{name.field}`, the order of
-Bash chunks) before running anything, and reads that same tree more than one way: run it, `--plan` it, `--again` it,
-and now `--graph` it. The four pieces below come from berylx, the workflow tree they are taken from.
+Svar reads the named steps and their dependencies before execution. The same program has four readings. For a top-level file that uses a repairable form, these commands select the **execution** repairs in all four.
+
+| Reading | Command | What it produces |
+|---|---|---|
+| Run | `svar FILE` | A fresh execution, observed outcomes and a reply |
+| Plan | `svar --auto --plan FILE` | JSON describing calls, dependencies, waves and declared effects |
+| Resume | `svar --again WORK FILE` | Another execution using the earlier evidence and reuse rules |
+| Graph | `svar --auto --graph FILE` | A Mermaid diagram of nodes and dependency edges |
+
+Plan and graph leave the steps unexecuted. The execution examples assume the default Auto setting. Plain `--plan` and `--graph` check the original syntax, so they can refuse a script that the default runner accepts. `--fix` also proposes changes requiring author review. Its proposed plan can differ from the plan selected for execution. The human reply summarizes observed outcomes from a run.
 
 **Resources: `@hold(name, ...)`.** Lines that hold the same name never run at the same time; other lines still run
 alongside. `@hold(*)` holds everything: the line waits until nothing else runs, nothing starts while it runs, and the
@@ -668,6 +726,7 @@ A command without @verify can be ok on exit 0. This does not independently prove
 | Name | Default | Meaning |
 |---|---|---|
 | `SVAR_AS` | (none) | Actor, when the script has no actor line and `--as` is not given |
+| `SVAR_AUTO` | enabled | Set to `0` to disable implicit repair for file and stdin runs. Explicit `--auto` takes precedence. |
 | `SVAR_IN` | (none) | Same as `--in` |
 | `SVAR_LANG` | from the locale | Language of notes, the reply and `--help`: `en` or `ja`. `--lang en\|ja` sets it too (0.18.0) |
 | `SVAR_PAR` | 16 | Lines (and `\|*` items) running at the same time |
@@ -745,12 +804,21 @@ bash tests/mutate.sh      # break bin/svar one place at a time; every break has 
 - On Windows the fences also cross the real boundary (a native parent starting MSYS bash); the parents are in `tests/native/`. `SVAR_TEST_NATIVE=0` skips them, `SVAR_TEST_WSL=0` skips the WSL fences.
 - What was skipped, and why, is printed after the last line.
 
-Last measured:
+Earlier releases' commands, counts and platform-specific skips are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 
-See [docs/VALIDATION.md](docs/VALIDATION.md) for this release's commands, counts and platform-specific skips.
+The 0.21.1 interpreter (`179701e`, SHA-256 `71f13fa643c168fea9a2e6ae691392bb4a97df80521a12d9160ff51e0fd1d5d4`) passed `tests/test.sh` on Windows Git Bash (403 passed, 3 skipped) and WSL (340 passed). The WSL run with Python disabled passed 334 cases and skipped 6 Python cases. On Windows one interactive check lacked its prerequisites and two native-argument corruption cases did not arise on this installation. The native launcher tests passed. The eight selected Auto mutations were each detected.
+
+Two limits were reproduced on 0.21.1. When an ordinary rescue and an `@undo` handler both succeed for the same failed step, the summary selects the first successful handler in source order. Swapping them can change the process exit status between 1 and 0, even though the original step and both handlers have the same individual outcomes. A timed external command that exits with its own status 124 or 137 before its deadline is classified as `unknown`, the same observation reported on an actual timeout.
+
 The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 
 ## 12. Ideas it stands on
+
+**Partial order and execution trace.** A receiver, a reference to an earlier result, or an explicit wait constrains which steps can start. Steps with no dependency between them may overlap, subject to parallelism limits and resource holds. Wave numbers describe dependency depth. Within a wave, voices are printed in source order even when completion times differ. The plan gives the constraints; the trace records actual outcomes. In the example above the graph stays the same across both runs, while the values of `check.state` and `check.code` change.
+
+**Composition and effects.** A monadic reading helps explain one part of Svar: a named computation produces an outcome, and a later computation can use the value and context it receives. The choice between `.` and `?.` makes the continuation explicit; `!.` and `!|` select handlers for an observed `err`. For example, a handler can read the failed line's stderr or take an alternate action. An ordinary successful rescue can cover the failure in the final status while the source line retains its original `err`. An `@undo` handler records an attempt to put effects back. See section 4.14 for its status rules.
+
+This is a design interpretation. A shell call may already have changed files or sent data before returning `err` or `unknown`. Two steps whose declared dependencies are independent can still touch the same external resource. Their observable effects can depend on the chosen order. Svar does not establish a general monad-law proof or a guarantee that arbitrary shell effects commute.
 
 - **rye-fences**: a fence that never runs is not green; a permission without a reason is a fence taken down; do not write as present what was only true once. In Svar: empty commands are refused, `@idem` and `@pure` need a reason, the reply is written from this run's observations, and the fences themselves are tested by breaking the interpreter.
 - **berylx**: compose first, run second; say what a step may touch; confirm a write by reading it back; after an unknown outcome, reconcile instead of sending again; commit only when the whole step succeeded; pick a failure up with its context; hold a resource. In Svar: `--plan`, `--graph`, `effect`, `@verify`, `--again`, `svar`, which composes a tree of scripts and reads the fixed parts of it before running any, `@tx`, `!.` / `!|` and `@hold`.

@@ -11,14 +11,14 @@ Svar は、Bashの命令・Linuxコマンド・PythonやNodeのコードを一�
 - 英語の仕様: [README.md](README.md)
 - Windowsで見つけた不具合の報告: [windows/README.ja.md](windows/README.ja.md)
 - 不具合の台帳: [docs/HOLES.md](docs/HOLES.md)
-- この版の検証結果: [docs/VALIDATION.md](docs/VALIDATION.md)
+- 過去版の検証記録: [docs/VALIDATION.md](docs/VALIDATION.md)
 - フィオのネイティブツールとの接続: [docs/TOOL.md](docs/TOOL.md)
 
 ### 間違いを直して確かめる
 
 ファイルまたは標準入力からの通常実行では、読み取り時に特定できる構文の誤りを自動修正します。正しい記術の出力は従来どおりです。修正した時は、適用した行番号と規則名を JSON Lines の `repair` 一行で知らせます。原本は保持します。`--no-auto` または `SVAR_AUTO=0` で原文どおりの構文検査に戻せます。明示した `--auto` は環境設定より優先します。
 
-JSON Lines を読む道具は `repair.changes` の `line`、`rule`、`selected: true` を参照できます。実行前に別のエラーで止まった時は `repair.action` が `blocked`、終了コードが 2 になります。実行を始めた後の成否は各行の記録と終了コードで確認できます。
+JSON Lines を読む道具は `repair.changes` の `line`、`rule`、`selected: true` を参照できます。修正候補を認識した後、実行前に別のエラーで止まると `repair.action` は `blocked` です。構文の拒否は終了2です。修正候補を認識する前に止まった場合は、エラーの記録だけが返ることがあります。実行を始めた後の成否は各行の記録と終了コードで確認できます。
 
 `svar --auto --plan 記術.svar` と `svar --auto --graph 記術.svar` で、通常実行時の構文修正を反映した依存関係を確認できます。どちらも各行を実行せず、計画の JSON 一行または Mermaid の図を表示します。`--plan`・`--graph` 単独では原文を読みます。展開される子記術も従来の構文で読みます。
 
@@ -34,6 +34,71 @@ JSON Lines を読む道具は `repair.changes` の `line`、`rule`、`selected: 
 一行の py や sh が複数のファイルを書き換える時、途中で失敗しても、それ以前に書いた分は残り得ます。復元する処理を、実際に書く行の失敗に結びます。後の検査にも固有の復元が必要なら、別の救済を付けます。読み戻しの失敗は unknown で、err 用の救済は起動しません。
 
 判定には構文解析器が読んだ字の位置を使います。引用内の文字、ヒアドキュメント、素の Bash の中身は維持します。ほかに構文エラーが残れば走る前に止まります。返す全文の改行は構文解析と同じ LF です。
+
+### テストに失敗したまま、開発を先へ進める
+
+索引を作りながら、入力値が `42` かを検査する例です。検査が失敗したときにも報告を読みたいので、`report` は `.` でつなぎます。合格の表示だけを `?.` でつなぎます。
+
+リポジトリの先頭で次の二行を実行し、移動先に下の記術を `development.svar` として保存してください。Linux または Git Bash と Python 3 を使います。
+
+```bash
+svar_bin="$PWD/bin/svar"
+cd "$(mktemp -d)"
+```
+
+```text
+As Author, plz.
+index = sh("printf 'index built\\n' >> index.log")
+@strict @pure("reads only the example under test") check = py <<'PY'
+from pathlib import Path
+import sys
+value = Path("sample.txt").read_text(encoding="utf-8").strip()
+if value != "42":
+    print(f"expected 42, got {value}", file=sys.stderr)
+    sys.exit(7)
+print(value)
+PY
+report = check.say("check={_.state}, code={_.code}")
+passed = check?.say("test passed")
+```
+
+```bash
+printf '41\n' > sample.txt
+"$svar_bin" --auto --plan development.svar
+"$svar_bin" --auto --graph development.svar
+"$svar_bin" development.svar > first.jsonl
+echo "$?"   # 1
+cat first.jsonl
+```
+
+Auto は Python の行に付いたシェル用の `@strict` を外し、適用した規則 `strict_python` を報告します。計画と図を見るだけなら、索引ファイルもテスト結果も作られません。実行すると次の観測が残ります。
+
+| 行 | 入力 `41` での観測 | 入力を `42` に直して再開した結果 |
+|---|---|---|
+| `index` | `ok`。独立した仕事なので索引を作る | `ok`、`reused: true`。索引は一行のまま |
+| `check` | `err`、終了コード7。標準エラーに `expected 42, got 41` | 再実行して `ok`、出力は `42` |
+| `report` | `ok`。出力は `check=err, code=7` | `ok`。出力は `check=ok, code=0` |
+| `passed` | `skipped`。成功条件が成立していない | `ok`。出力は `test passed` |
+
+```bash
+previous=$(python3 -c 'import json; print(json.loads(open("first.jsonl", encoding="utf-8").read().splitlines()[-1])["summary"]["work"])')
+printf '42\n' > sample.txt
+"$svar_bin" --auto --again "$previous" development.svar
+wc -l < index.log   # 1
+```
+
+最初の `7` は子のテストの終了コード、`1` は未救済の失敗を含む Svar 全体の終了コードです。どの行も開始できなかった場合は別の観測になります。たとえば修正対象を含むこの記術に存在しない再開先を渡すと、0.21.1 は終了2と `repair.action = "blocked"` を返します。`"run"` は修正した記術の実行を始めたという記録です。結果は `summary.lines` と各行の記録から読めます。
+
+### この動作を支える四つの設計上の見方
+
+| 見方 | 上の記術で確かめられること |
+|---|---|
+| モナドと計算効果 | 行をつなぐとき、前の計算の値・状態・終了コードを次の計算へ渡せます。`report` は失敗を値として読みます。ファイルへの書き込みは実際の効果として残ります。 |
+| 半順序と束 | 状態ごとに得られた情報が異なります。`err` は観測した失敗、`unknown` は効果を確認できていない状態です。一回の実行に `index=ok` と `check=err` が共存し、各行の観測は全体の終了コードと一緒に残ります。 |
+| トレース理論 | `index` と `check` は依存がなく、ここでは書く先と読む先も別々です。実行順が入れ替わっても、それぞれの結果を読めます。`report` と `passed` は `check` を待ちます。同じ外部資源を使う行では、その共有も考慮します（6.3節）。 |
+| 代数的効果とハンドラ | 同じ記術を、実行・計画（`--plan`）・再開（`--again`）・図示（`--graph`）の四通りに読みます。計画と図示で `--auto` を指定すると、実行に使う修正を反映した木を読めます。再開はその木と前回の観測の両方を使います。 |
+
+この表は言語の設計と具体例の対応です。検証した範囲には、有限の写像での恒等・合成、構文修正の冪等性の例、独立行を入れ替えたときの観測、分岐ごとの終了コードとファイルへの効果が含まれます。任意の外部コマンドを含む全プログラムに対する意味保存の証明は未実施です。
 
 ## 1. 起動
 
@@ -404,6 +469,7 @@ build = tidy.sh("make")
 | 変数 | 既定 | 役割 |
 |---|---|---|
 | `SVAR_AS` | なし | 名乗り |
+| `SVAR_AUTO` | 有効 | `0` でファイル・標準入力の暗黙の修正を無効にする。明示した `--auto` が優先される |
 | `SVAR_IN` | なし | 作業フォルダ |
 | `SVAR_LANG` | ロケール | `en` / `ja`。人向けの文だけを変える。`--lang en\|ja` でも指定できる（0.18.0） |
 | `SVAR_PAR` | 16 | 同時実行の上限 |
@@ -429,7 +495,11 @@ bash tests/nopython.sh
 bash tests/mutate.sh
 ```
 
-他のコピーは `SVAR=/path/to/bin/svar` で試せます。Windowsでは本物のPowerShell・Python・NodeからMSYSへ渡す検査もあります。飛ばした検査と理由は結果に出ます。実測の数字と実行条件は [docs/VALIDATION.md](docs/VALIDATION.md) に分けます。
+他のコピーは `SVAR=/path/to/bin/svar` で試せます。Windowsでは本物のPowerShell・Python・NodeからMSYSへ渡す検査もあります。飛ばした検査と理由は結果に出ます。過去版の測定条件も参照できます。[過去版の検証記録](docs/VALIDATION.md)
+
+**0.21.1の測定**　実装コミット `179701e`、本体のSHA-256は `71f13fa643c168fea9a2e6ae691392bb4a97df80521a12d9160ff51e0fd1d5d4` です。`tests/test.sh` はWindowsのGit Bashで403件成功・3件対象外、WSLで340件成功でした。WSLでPythonを無効にすると334件成功・Pythonに依存する6件が対象外でした。Windowsで対象外になったのは、対話用の道具を必要とする1件と、この環境では引数の破損が再現しない2件です。PowerShellランチャーの境界検査と、Autoに故障を入れた8通りの検出も成功しました。
+
+**0.21.1で確認した制約**　同じ失敗に通常救済と `@undo` を付け、両方が成功した場合、集計は先に書かれた成功ハンドラを選びます。元行と二つの後続の状態が同じでも、順序で全体の終了が1または0に変わります。また `@timeout` 付きの外部コマンドが期限前に自分で124または137を返した場合、実際の時間切れと同じ `unknown` に分類されます。いずれもこの版で再現した挙動です。
 
 rye-fencesから受け取ったのは、走っていない検査を成功に数えないこと、理由の無い例外を拒むこと、過去の結果を今の実測と混ぜないことです。Svarは空の命令を拒み、許しに理由を求め、壊した写しで検査そのものも試します。
 
