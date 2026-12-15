@@ -20,7 +20,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.17.0 (`bin/svar`).
+This document specifies Svar 0.18.0 (`bin/svar`).
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ## Contents
@@ -229,6 +229,8 @@ replaced when the line runs.
 | `.again(n)` | With `@idem`: run again until `ok`, at most n more times |
 | `@hold(name, ...)` | Lines holding the same name never run at the same time. `@hold(*)` runs alone (4.14) |
 | `@tx(group)` | The `write` lines of the group are put in place only if every line of the group ends `ok` (4.14) |
+| `@after(name, ...)` | Wait for these lines, whatever their state, without reading them. Under `--again` only they can make this line's earlier result stale; `@after()` names none (4.1, 4.8) |
+| `@undo` | On a rescue line: it only puts things back, so the run still fails even when the rescue ends `ok` (4.14) |
 
 Regular expressions are those of `grep -E`. One that grep cannot read stops the script before it runs.
 A permission without a reason is refused: `@idem` and `@pure` switch a check off, and Svar wants to know why.
@@ -264,6 +266,7 @@ line that runs it has human rights; an actor line that is not the first statemen
 - A line with nothing to wait for is in wave 0. Otherwise its wave is one more than the highest wave it waits for. The wave orders the voices; it is not a barrier.
 - A line starts as soon as everything it waits for has finished and fewer than `SVAR_PAR` (16) lines are running. It does not wait for unrelated lines, nor for the rest of the previous wave.
 - Voices (5.1) are printed wave by wave, in file order within a wave, once every line of that wave has finished.
+- A named line waits only for its receiver, the lines it reads, and its `@after(...)`. It does not wait for a line written above it that it does not read, even when both touch the same file. To keep an order, use a receiver (`a.call`), a Bash chunk, or `@after(a, b)`, which waits for several lines at once (0.18.0).
 
 ### 4.2 States
 
@@ -345,6 +348,8 @@ Changes in environment variables or external resources are not automatically tra
 
 A line can read what an earlier line changed without naming it (a file it wrote, a database it updated). Svar cannot see that, so in `--again` a line above that ran again (not reused, not skipped) and may have side effects makes the earlier results below it unknowable. Lines that only read run again; lines that may have effects are not repeated and stay `unknown` until checked. Mark a line `@pure` (it only reads) or `@idem` (running it twice is harmless) when it should simply run again. In `--again` such lines start only after the lines above that may have side effects have finished.
 
+A line with `@after(...)` is affected only by the lines it names, not by every line above it: list the steps whose effects it reads, or write `@after()` when it reads none (0.18.0). Without the mark, the written order stays the safe default, because Svar cannot see which files a step touched.
+
 The reply separates what was done in this run from what was confirmed in the earlier one.
 
 ### 4.9 Long output and bytes
@@ -364,6 +369,7 @@ form does the same and adds `"normalized":"crlf"` to the voice when it did.
 - The command is written to a file in the work directory and started as `bash file`. It is never passed as an argument.
 - Standard input is `/dev/null` unless the line receives a pipe or an item.
 - Children get `MSYS_NO_PATHCONV=1`, so on Windows an argument that starts with `/` reaches a Windows program unchanged.
+- Two functions in `sh` lines help with Windows programs (0.18.0). `svar_path PATH` prints the path in the `C:/...` form a Windows program can open (unchanged where there is no `cygpath`). `svar_native COMMAND ARG...` runs that one command with MSYS path conversion switched back on: `svar_native curl -o /dev/null URL` hands curl `nul`, and `/tmp/x` becomes a Windows path. Every other command keeps `MSYS_NO_PATHCONV=1`.
 - Svar sets `LC_ALL=C` for its own reading only, and hands the caller's locale back to every child.
 - In standard error, the path of the temporary command file is replaced by `svar:<name>`.
 
@@ -463,7 +469,7 @@ receiver that is `ok` or `skipped` is not rescued. A receiver that is `unknown` 
 rescued either: it may have taken effect, and another path would do the same thing twice. The failed line keeps its
 `err` in its own voice and in `summary.lines`; when a rescue line ends `ok` the reply names both
 ("Failed, then picked up by a rescue step: a (picked up by "r")") and the failure no longer makes the run exit 1. A
-rescue that fails too is a plain failure.
+rescue that fails too is a plain failure. Mark a rescue `@undo` when it only puts things back (a rollback) and does not do the work another way: the failed line is then reported as failed and undone, `summary.state` is `err`, and the run exits 1 (0.18.0).
 
 ```
 fetch = sh("curl -fsS https://example.invalid/data.json -o data.json")
@@ -479,7 +485,7 @@ ones after it are not written either, and `note` says where it stopped. Lines in
 content through `{name.staged}`, so a check can look at a file before it lands. Lines outside the group that read a
 group line wait until the group is settled. A Bash chunk below the whole group runs after it is settled (a chunk waits
 for every line above it); a chunk between two lines of one group runs before the group is settled and sees the files
-as they were. `@tx` cannot stand on an `@serve` line.
+as they were. `@tx` cannot stand on an `@serve` line. A `svar` line can stand in a group (0.18.0): in its child, the `write` lines of a group with the same name are not put in place when the child's group settles. They are handed to the parent, which writes them only when every line of its own group is `ok`, so batches split across several `svar` lines land all together or not at all. Inside the child they can still be read through `{name.staged}`; a `@verify` on them is refused there, because the parent writes them (read them back from a line of the parent).
 Only `write` is held: Svar cannot take back what a `sh` line did, so the other lines of a group are its conditions.
 Since 0.15.0 a `write` in a group goes through `@expect` and `@reject` like any other `write`, both when its content
 is held and when it is put in place; if it fails, the group writes nothing. And the moment of writing is covered by
@@ -545,6 +551,8 @@ with its failure only on stderr. Add one of those marks to let Svar judge the li
 The agent says "done" only within this reply. `summary` holds `state` (`err` if any line is `err`, else `unknown` if
 any is `unknown`, else `ok`), `actor`, `shebang`, `impl` (the bash that ran Svar), `work`, `cwd`, `args`, `lines`
 (name to state) and `observed` (when).
+
+Since 0.18.0 `summary` also holds `said`: the groups of the reply as language-free keys (`done`, `noisy`, `piped`, `pipeleft`, `kept`, `sent`, `stale`, `failed`, `rescued`, `undone`, `skipped`, `served`), each a list of names. The text follows `SVAR_LANG` or `--lang` (and otherwise the locale, which differs between Git Bash and WSL), so a program that judges a run reads `summary.state`, `summary.lines` and `summary.said`, not the text. The brief reply (5.4) keeps `said`.
 
 ### 5.3 The plan
 
@@ -629,7 +637,7 @@ A command without @verify can be ok on exit 0. This does not independently prove
 |---|---|---|
 | `SVAR_AS` | (none) | Actor, when the script has no actor line and `--as` is not given |
 | `SVAR_IN` | (none) | Same as `--in` |
-| `SVAR_LANG` | from the locale | Language of notes, the reply and `--help`: `en` or `ja` |
+| `SVAR_LANG` | from the locale | Language of notes, the reply and `--help`: `en` or `ja`. `--lang en\|ja` sets it too (0.18.0) |
 | `SVAR_PAR` | 16 | Lines (and `\|*` items) running at the same time |
 | `SVAR_MAX` | 4000 | Characters shown per field before clipping |
 | `SVAR_EACH_MAX` | 256 | Most items one `\|*` line may run |
@@ -735,6 +743,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.15.0 | `@tx` writes go through `@expect` / `@reject` (held and put in place); a group is put in place only when no other running line holds a resource of its writes (`@hold(*)`: nothing runs, nothing new starts while it waits). The reply names an `sh` / `wsl` line that pipes into `tail`, `head`, `grep`, `wc` and the like and has no success condition apart from "done": a failure on the left of the pipe would not show in its state |
 | 0.16.0 | An `sh` line reads the exit codes of the last pipeline it ran, through an EXIT trap set by `BASH_ENV` (the script text and its line numbers are untouched). If it exited 0 while a command on the left of that pipeline did not (141, SIGPIPE, aside), it is `unknown`, not `ok`: Svar cannot tell a failure from `grep` finding nothing. `@strict`, `@expect`, `@reject` and `@verify` still decide when written. When every `|` in the text belongs to that pipeline, the shape warning is dropped; pipelines inside functions or `( )`, scripts that set their own EXIT trap, and `wsl` lines keep the warning. The shape warning now also sees `| cat` at the end of a line (0.15.0 missed it). The caller's `BASH_ENV` is still sourced, and none of the trap's variables reach child processes |
 | 0.17.0 | Human rights. A person enters with `As NAME, plz.` and raises the statements after `Hello, world` to human rights; the statements before it keep the fences. The password is checked once, before anything runs; the declared name stays, and the user sudo confirmed is `summary.sudo_user` (on Windows the WSL user whose password was checked; the old form now names that user too). A `svar` line with human rights passes them to its child. `Hello, world` said twice, and an actor line that is not the first statement, are refused before anything runs (0.16.0 ran a late `As NAME, plz.` as the bash command `As`) |
+| 0.18.0 | Six fixes found by building ten tools with Svar. `svar_path` and `svar_native` in `sh` lines for Windows programs (children keep `MSYS_NO_PATHCONV=1`, so `curl -o /dev/null` ended with 23 and `git init /tmp/x` made `C:\tmp\x`). `@after(name, ...)` waits for lines that are not read, and under `--again` sees only their effects (a named line never waited for the line above it, and `--again` ran every read-only line below any line that ran again). `@undo` on a rescue: a rollback that succeeds no longer turns a failed run into exit 0. `@tx` across `svar` lines: a child's group of the same name hands its writes to the parent. `summary.said` (the reply's groups as keys, also in the brief reply) and `--lang`: the text follows the locale, and a check that read it broke between Git Bash and WSL |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

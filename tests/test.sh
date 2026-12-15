@@ -1214,6 +1214,117 @@ OUT=$(bash "$SVAR" --as t "$T/ref4.sh"); RC=$?
 OUT2=$(bash "$SVAR" --as t -c 'echo "{v.out}"'); RC2=$?
 ok literal_ref_pure_and_c '((RC == 0 && RC2 == 0)) && ! has literal && [[ $OUT2 != *literal* ]]'
 
+# --- 0.18.0: 道具を十個作って困った所の直し（svar-tools・2026-12-15） ---
+# 1. Windows のネイティブの道具へ道を渡す口。svar_path は C:/ の形に、svar_native は MSYS の変換をその一つの命令にだけ入れる
+cat >"$T/native18.svar" <<'E'
+As t, plz.
+p = sh("svar_path /tmp/x")
+n = sh("if [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]]; then svar_native cmd.exe //c echo /dev/null; else svar_native echo /dev/null; fi")
+E
+OUT=$(bash "$SVAR" "$T/native18.svar"); RC=$?
+pv=$(line_of p)
+case ${OSTYPE:-} in
+  msys*|cygwin*) ok native18_win '((RC == 0)) && [[ $pv == *\"out\":\"[A-Za-z]:/* ]] && field n "\"out\":\"nul"' ;;
+  *) ok native18_unix '((RC == 0)) && field p "\"out\":\"/tmp/x\"" && field n "\"out\":\"/dev/null\""' ;;
+esac
+# 2. @after(…) は読まない行を待つ。--again では、書いた行だけがこの行の前の結果を古くする
+mkdir -p "$T/after18" "$T/after18b"
+cat >"$T/after18/a.svar" <<'E'
+As t, plz.
+a = sh("sleep 0.5; echo made > f.txt")
+@after(a) b = sh("cat f.txt")
+@after(a, b) c = sh("echo done")
+E
+OUT=$(bash "$SVAR" --in "$T/after18" "$T/after18/a.svar"); RC=$?
+ok after18_waits '((RC == 0)) && field b "\"out\":\"made\"" && field c "\"out\":\"done\""'
+OUT=$(bash "$SVAR" --plan "$T/after18/a.svar"); RC=$?
+ok after18_plan '((RC == 0)) && has "\"after\":[\"a\"]" && has "\"after\":[\"a\",\"b\"]"'
+printf 'As t, plz.\n@after(zz) b = sh("true")\n' >"$T/after18/bad.svar"
+OUT=$(bash "$SVAR" "$T/after18/bad.svar"); RC=$?
+ok after18_undefined '((RC == 2))'
+cat >"$T/after18b/a.svar" <<'E'
+As t, plz.
+x = sh("test -f go")
+@pure("echo だけで外には何も書かない") @after() y = sh("echo y")
+@pure("echo だけで外には何も書かない") z = sh("echo z")
+E
+OUT=$(bash "$SVAR" --in "$T/after18b" "$T/after18b/a.svar"); RC=$?
+w18=$(printf '%s\n' "$OUT" | sed -n 's/.*"work":"\([^"]*\)".*/\1/p' | tail -1)
+: >"$T/after18b/go"
+OUT=$(bash "$SVAR" --in "$T/after18b" --again "$w18" "$T/after18b/a.svar"); RC=$?
+ok after18_again_scope '((RC == 0)) && has "\"done\":[\"x\",\"z\"]" && has "\"kept\":[\"y\"]"'
+# 3. @undo: 戻しただけの拾い直しは、走り全体を失敗のままにする。ふつうの拾い直しは今までどおり
+cat >"$T/undo18.svar" <<'E'
+As t, plz.
+m = sh("exit 3")
+@undo back = m!.sh("echo restored")
+E
+OUT=$(SVAR_LANG=en bash "$SVAR" "$T/undo18.svar"); RC=$?
+ok undo18_fails '((RC == 1)) && has "\"summary\":{\"state\":\"err\"" && has "\"undone\":[\"m\"]" && has "Failed and undone: m" && field back "\"state\":\"ok\""'
+OUT=$(bash "$SVAR" --plan "$T/undo18.svar"); RC=$?
+ok undo18_plan '((RC == 0)) && has "\"undo\":true"'
+printf 'As t, plz.\n@undo m = sh("true")\n' >"$T/undo18b.svar"
+OUT=$(bash "$SVAR" "$T/undo18b.svar"); RC=$?
+ok undo18_needs_rescue '((RC == 2))'
+cat >"$T/undo18c.svar" <<'E'
+As t, plz.
+m = sh("exit 3")
+back = m!.sh("echo used the cache")
+E
+OUT=$(bash "$SVAR" "$T/undo18c.svar"); RC=$?
+ok undo18_rescue_still_ok '((RC == 0)) && has "\"rescued\":[\"m\"]"'
+# 4. @tx は展開の子をまたぐ。子の同じ名の組の write は親へ渡り、親の組の全部が ok の時だけ書く
+mkdir -p "$T/txup18a" "$T/txup18b" "$T/txup18c"
+cat >"$T/txup18a/a.svar" <<'E'
+As t, plz.
+@tx(pages) b1 = svar <<'END'
+As t, plz.
+@tx(pages) p1 = write("p1.txt") <<'EOT'
+one
+EOT
+END
+@tx(pages) b2 = svar <<'END'
+As t, plz.
+@tx(pages) p2 = write("p2.txt") <<'EOT'
+two
+EOT
+bad = sh("exit 1")
+END
+E
+OUT=$(SVAR_LANG=en bash "$SVAR" --in "$T/txup18a" "$T/txup18a/a.svar"); RC=$?
+ok tx18_none_when_one_fails '((RC == 1)) && [[ ! -e $T/txup18a/p1.txt && ! -e $T/txup18a/p2.txt ]] && has "not written"'
+sed '/^bad = /d' "$T/txup18a/a.svar" >"$T/txup18b/a.svar"
+OUT=$(SVAR_LANG=en bash "$SVAR" --in "$T/txup18b" "$T/txup18b/a.svar"); RC=$?
+ok tx18_all_when_all_ok '((RC == 0)) && [[ $(<"$T/txup18b/p1.txt") == one && $(<"$T/txup18b/p2.txt") == two ]] && field b1/p1 "of the parent"'
+cat >"$T/txup18c/a.svar" <<'E'
+As t, plz.
+@tx(pages) b1 = svar <<'END'
+As t, plz.
+@verify(sh("test -s p1.txt")) @tx(pages) p1 = write("p1.txt") <<'EOT'
+one
+EOT
+END
+E
+OUT=$(bash "$SVAR" --in "$T/txup18c" "$T/txup18c/a.svar"); RC=$?
+ok tx18_child_verify_refused '((RC == 1)) && [[ ! -e $T/txup18c/p1.txt ]]'
+# 5. 返事の分け方を鍵で（summary.said）。軽い返りにも lines と said。--lang は SVAR_LANG と同じ
+cat >"$T/said18.svar" <<'E'
+As t, plz.
+a = sh("echo hi")
+b = sh("false")
+c = b!.sh("echo picked")
+d = b?.sh("echo never")
+E
+OUT=$(SVAR_BRIEF=1 bash "$SVAR" "$T/said18.svar"); RC=$?
+ok said18_brief '((RC == 0)) && has "\"said\":{\"done\":[\"a\",\"c\"],\"rescued\":[\"b\"],\"skipped\":[\"d\"]}"'
+OUT=$(bash "$SVAR" "$T/said18.svar"); RC=$?
+ok said18_full '((RC == 0)) && has "\"lines\":{\"a\":\"ok\",\"b\":\"err\",\"c\":\"ok\",\"d\":\"skipped\"}" && has "\"said\":{\"done\":[\"a\",\"c\"],\"rescued\":[\"b\"],\"skipped\":[\"d\"]}"'
+OUT=$(env -u LC_ALL -u LC_MESSAGES -u SVAR_LANG LANG=ja_JP.UTF-8 bash "$SVAR" --lang en "$T/said18.svar"); RC=$?
+ok lang18_en '((RC == 0)) && has "Completed: a"'
+OUT=$(env -u LC_ALL -u LC_MESSAGES -u SVAR_LANG LANG=C bash "$SVAR" --lang ja "$T/said18.svar"); RC=$?
+ok lang18_ja '((RC == 0)) && has "できたと言える: a"'
+OUT=$(bash "$SVAR" --lang xx "$T/said18.svar" 2>&1); RC=$?
+ok lang18_bad '((RC == 2))'
 printf '\n%s 通過 / %s 失敗 / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"

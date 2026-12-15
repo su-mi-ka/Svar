@@ -58,6 +58,15 @@ declare -A WHY=(
   [pure_copy]='名乗りの行が無いファイルを、元の道ではなく写しで走らせる（$0 と BASH_SOURCE が変わる）'
   [pure_rel]='--in がある時に、元の道を絶対の道にしない'
   [wpath_c]='cygpath を C のロケールのまま呼ぶ（Windows でだけ、日本語の道が落ちる。Linux では緑が正しい）'
+  [after_ignored]='@after(…) の行を、書いた行の終わりを待たずに始める（0.18.0）'
+  [after_stale_all]='@after(…) の行でも、--again で書いた順の上の行全部を見る（0.18.0）'
+  [undo_as_rescue]='@undo の拾い直しを、ふつうの拾い直しと同じに ok で終える（0.18.0）'
+  [undo_any_line]='拾い直しでない行の @undo を断らない（0.18.0）'
+  [tx_up_commit]='展開の子が、親の組の控えを自分で書いてしまう（0.18.0）'
+  [tx_up_drop]='展開の子が渡した控えを、親が書かない（0.18.0）'
+  [said_off]='summary.said を出さない（0.18.0）'
+  [native_noconv]='svar_native が MSYS の道の変換を入れない（Windows でだけ効く線。Linux では緑が正しい）'
+  [lang_flag_ignored]='--lang を読み捨てる（0.18.0）'
   [hold_ignored]='@hold を見ずに、同じ名を握る行を同時に走らせる'
   [hold_take_none]='@hold の名を握ったと控えない'
   [hold_alone_ignored]='@hold(*) を、ほかの行が走っている間にも起こす'
@@ -220,6 +229,15 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     rescue_counts_failed) swap "$f" 'if [[ -n ${RESCUER[i]-} ]]; then' 'if false; then' ;;
     rescue_always) swap "$f" $'  if ((RESC[i])); then\n    # 拾い直すのは' $'  if false; then\n    # 拾い直すのは' ;;
     rescue_reads_out) swap "$f" '((PIPE[i] && RESC[i])) && inp=$W/$r.err' ':' ;;
+    after_ignored) swap "$f" 'for d in ${AFT[i]-}; do ((DONE[d])) || return 1;' 'for d in ${AFT[i]-}; do :;' ;;
+    after_stale_all) swap "$f" 'if ((${AFTSET[$1]-0})); then read -ra ks' 'if ((0)); then read -ra ks' ;;
+    undo_as_rescue) swap "$f" 'if [[ -n ${RESCUER[i]-} && -n ${RESUNDO[i]-} ]]; then ((cerr++))' 'if false; then ((cerr++))' ;;
+    undo_any_line) swap "$f" '((UNDO[i] && !RESC[i])) && fail2_msg' '((0)) && fail2_msg' ;;
+    tx_up_commit) swap "$f" 'TXUP_G=${SVAR_TX_UP-} TXUP_DIR' "TXUP_G='' TXUP_DIR" ;;
+    tx_up_drop) swap "$f" '[[ ${KIND[i]} == svar && -s $W/$i.txup/manifest ]] || continue' 'continue' ;;
+    said_off) swap "$f" 'sj2="{${sj2%,}}"' "sj2='{}'" ;;
+    native_noconv) swap "$f" 'svar_native() { ( unset MSYS_NO_PATHCONV; exec' 'svar_native() { ( exec' ;;
+    lang_flag_ignored) swap "$f" '((n++)); SVAR_LANG=${!n}; export SVAR_LANG; ((n++)) ;;' '((n++)); ((n++)) ;;' ;;
     tx_no_stage) swap "$f" '    elif [[ ${KIND[i]} == write && -n ${TX[i]} ]]; then' '    elif false; then' ;;
     tx_commit_on_fail) swap "$f" '[[ $st == ok ]] || { bad=${NAME[i]}; break; }' ':' ;;
     tx_no_wait) swap "$f" '  for d in ${DEPS[i]}; do [[ -z ${TX[d]} || ${TX[d]} == "${TX[i]}" || -n ${TXRES[${TX[d]}]-} ]] || return 1; done' '  :' ;;
@@ -295,14 +313,14 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     brief_items_full) swap "$f" 'if ((okn == tot)); then extra+=' 'if false; then extra+=' ;;
     brief_wrote_full) swap "$f" "wb=\${wb#*'\"bytes\":'}; wb=\${wb%%[,\\}]*}; " '' ;;
     brief_cwd_always) swap "$f" '[[ -f $W/$i.cwd && $(<"$W/$i.cwd") != "${SVAR_IN:-$PWD}" ]]' '[[ -f $W/$i.cwd ]]' ;;
-    brief_no_work) swap "$f" '"summary":{"state":"%s","actor":%s,"work":%s%s}}' '"summary":{"state":"%s","actor":%s%.0s%s}}' ;;
+    brief_no_work) swap "$f" '"summary":{"state":"%s","actor":%s,"work":%s%s,"said"' '"summary":{"state":"%s","actor":%s%.0s%s,"said"' ;;
     brief_no_full) swap "$f" $'  [[ -n $TRUNC ]] && extra+=",\\"truncated\\":{${TRUNC%,}}"\n  if [[ -f $W/$i.wrote ]]; then wb=' $'  :\n  if [[ -f $W/$i.wrote ]]; then wb=' ;;
     literal_off) swap "$f" '  literal_refs "$i" "$body" "$l0"' '  :' ;;
     literal_any_name) swap "$f" '[[ $nm != _ && -n ${IDX[$nm]+x} ]] && LIT' '[[ $nm != _ ]] && LIT' ;;
     again_upstream) swap "$f" '    if upstream_ran "$i"; then sn=' '    if false; then sn=' ;;
     again_upstream_wait) swap "$f" '  ((AGW[i] && TLOW < i)) && return 1' '  :' ;;
     again_upstream_skip) swap "$f" '[[ -f $W/$k.reused || $(<"$W/$k.state") == skipped ]] && continue' '[[ -f $W/$k.reused ]] && continue' ;;
-    again_stale_rc) swap "$f" 'elif ((${#sent[@]} + ${#stale[@]})); then' 'elif ((${#sent[@]})); then' ;;
+    again_stale_rc) swap "$f" 'elif ((${#sent[@]} + ${#stale[@]} + ${#pipeleft[@]})); then' 'elif ((${#sent[@]} + ${#pipeleft[@]})); then' ;;
     reply_noisy) swap "$f" '          elif noisy_ok "$i"; then' '          elif false; then' ;;
     serve_probe_silent) swap "$f" '      serve_probe_note "$i"' '      :' ;;
     again_upstream_write) swap "$f" '[[ -f $W/$k.reused || $(<"$W/$k.state") == skipped ]] && continue' '[[ ( -f $W/$k.reused && ${KIND[k]} != write ) || $(<"$W/$k.state") == skipped ]] && continue' ;;
@@ -348,7 +366,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
   bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
   return 0
 }
-ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag hello_up_no_check hello_up_retro hello_up_twice hello_up_child_ok hello_up_heredoc actor_late_ok sub_human_alone sub_human_all_lines hello_up_rename hello_up_no_record anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost tx_expect_skip tx_commit_unheld resv_ignored piped_as_done pipe_left_off pipe_left_sigpipe pipe_left_env_leak pipe_left_user_env pipe_left_shape_newline pipe_left_observed_any'
+ALL='read_unbounded one_shot_original pure_reuse timeout_no_kill no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag hello_up_no_check hello_up_retro hello_up_twice hello_up_child_ok hello_up_heredoc actor_late_ok sub_human_alone sub_human_all_lines hello_up_rename hello_up_no_record anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost tx_expect_skip tx_commit_unheld resv_ignored piped_as_done pipe_left_off pipe_left_sigpipe pipe_left_env_leak pipe_left_user_env pipe_left_shape_newline pipe_left_observed_any after_ignored after_stale_all undo_as_rescue undo_any_line tx_up_commit tx_up_drop said_off native_noconv lang_flag_ignored'
 red=0 green=0 miss=0 MISSED=() GREEN=()
 for k in ${SVAR_MUT:-$ALL}; do
   mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }
@@ -371,7 +389,7 @@ for k in "${GREEN[@]}"; do
   if ((EUID != 0)); then case $k in sub_human_all_lines|hello_up_rename|hello_up_no_record) continue ;; esac; fi
   case "${OSTYPE:-}:$k" in
     msys*:no_link|cygwin*:no_link|msys*:hello_no_sudo|cygwin*:hello_no_sudo) ;;
-    linux*:wsl_argv|linux*:space_class|linux*:no_edge|linux*:no_native|linux*:no_hop|linux*:path_raw|linux*:clip_units|linux*:arr_copy|linux*:wpath_c) ;;
+    linux*:wsl_argv|linux*:native_noconv|linux*:space_class|linux*:no_edge|linux*:no_native|linux*:no_hop|linux*:path_raw|linux*:clip_units|linux*:arr_copy|linux*:wpath_c) ;;
     *) printf 'UNEXPECTED SURVIVOR %s\n' "$k"; unexpected=1 ;;
   esac
 done
