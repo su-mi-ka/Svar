@@ -20,7 +20,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.18.1 (`bin/svar`).
+This document specifies Svar 0.18.2 (`bin/svar`).
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ## Contents
@@ -453,7 +453,11 @@ and now `--graph` it. The four pieces below come from berylx, the workflow tree 
 **Resources: `@hold(name, ...)`.** Lines that hold the same name never run at the same time; other lines still run
 alongside. `@hold(*)` holds everything: the line waits until nothing else runs, nothing starts while it runs, and the
 lines written after it do not start ahead of it. Use it for fences that measure time, or for two steps that share a
-port or a directory. Holds are kept within one run (a `svar` child keeps its own).
+port or a directory. An `@hold(*)` line is not overtaken while it waits for its receiver either: only the later
+lines it waits for (the rest of a group it reads) may start first (0.18.2). A name is held as written, even with `$`
+or `]` in it (0.18.2). The names a fixed `svar` child holds are also held, in the parent, by the line that calls it
+(0.18.2); inside the child its own lines still keep them apart. A child decided at run time (through a pipe or
+`{name...}`) keeps its own, so write `@hold` on the calling line for a name it must not share with the parent.
 
 ```
 @hold(port8080)
@@ -484,7 +488,9 @@ the bytes read back), and `@verify` runs after that. If any line of the group is
 those `write` lines become `skipped` with the line that stopped them in `note`. If putting one in place fails, the
 ones after it are not written either, and `note` says where it stopped. Lines inside the group can read the held
 content through `{name.staged}`, so a check can look at a file before it lands. Lines outside the group that read a
-group line wait until the group is settled. A Bash chunk below the whole group runs after it is settled (a chunk waits
+group line wait until the group is settled. Interleaved groups (a line of B reads a line of A, and another line of A reads it) therefore wait on each other in a
+cycle that no line could leave; Svar names the cycle and refuses the script before anything runs (also `--plan` and
+`--graph`, exit 2, 0.18.2). A Bash chunk below the whole group runs after it is settled (a chunk waits
 for every line above it); a chunk between two lines of one group runs before the group is settled and sees the files
 as they were. `@tx` cannot stand on an `@serve` line. A `svar` line can stand in a group (0.18.0): in its child, the `write` lines of a group with the same name are not put in place when the child's group settles. They are handed to the parent, which writes them only when every line of its own group is `ok`, so batches split across several `svar` lines land all together or not at all. Inside the child they can still be read through `{name.staged}`; a `@verify` on them is refused there, because the parent writes them (read them back from a line of the parent).
 Only `write` is held: Svar cannot take back what a `sh` line did, so the other lines of a group are its conditions.
@@ -505,7 +511,9 @@ reload = cfg?.sh("systemctl --user reload app")
 
 **The same tree as a picture: `--graph`.** `svar --graph script.svar` prints a Mermaid flowchart and runs nothing.
 Edges are what a line waits for, labelled with the receiver's operator (`.` `?.` `|` `?|` `|*` `?|*` `!.` `!|`), or
-`{}` for a line that only reads a field; dotted edges are the order Bash chunks keep. A `@tx` group is drawn as a box,
+`{}` for a line that only reads a field; dotted edges are the order Bash chunks keep. A chunk waits for everything
+above it, so its dotted edges come from the lines above that no other line above waits for (waiting for those is
+waiting for all); `--plan` lists the same lines in its `waits`, and a line below a chunk lists the chunk (0.18.2). A `@tx` group is drawn as a box,
 and `@hold` is written in the node.
 
 ## 5. Output
@@ -745,6 +753,7 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 | 0.16.0 | An `sh` line reads the exit codes of the last pipeline it ran, through an EXIT trap set by `BASH_ENV` (the script text and its line numbers are untouched). If it exited 0 while a command on the left of that pipeline did not (141, SIGPIPE, aside), it is `unknown`, not `ok`: Svar cannot tell a failure from `grep` finding nothing. `@strict`, `@expect`, `@reject` and `@verify` still decide when written. When every `|` in the text belongs to that pipeline, the shape warning is dropped; pipelines inside functions or `( )`, scripts that set their own EXIT trap, and `wsl` lines keep the warning. The shape warning now also sees `| cat` at the end of a line (0.15.0 missed it). The caller's `BASH_ENV` is still sourced, and none of the trap's variables reach child processes |
 | 0.17.0 | Human rights. A person enters with `As NAME, plz.` and raises the statements after `Hello, world` to human rights; the statements before it keep the fences. The password is checked once, before anything runs; the declared name stays, and the user sudo confirmed is `summary.sudo_user` (on Windows the WSL user whose password was checked; the old form now names that user too). A `svar` line with human rights passes them to its child. `Hello, world` said twice, and an actor line that is not the first statement, are refused before anything runs (0.16.0 ran a late `As NAME, plz.` as the bash command `As`) |
 | 0.18.1 | A Svar stopped with TERM, INT or HUP also stops the lines that are still running, with their children (found when a harness timed Svar out on Git Bash: `find | xargs grep` kept running for minutes after Svar had exited 143). The descendants are found from `/proc/*/stat`, which Linux, Cygwin and MSYS all have. `wsl` lines stop `wsl.exe`; what runs inside WSL may outlive it |
+| 0.18.2 | Five issues found in a lecture on 0.18.1. A held name with `$` in it no longer fails the run silently after `--plan` accepted it (`unset "HELD[$h]"` expanded the key twice). An `@hold(*)` line waiting for its receiver is no longer overtaken by the lines written after it. Interleaved `@tx` groups that wait on each other in a cycle are refused before anything runs, naming the cycle (they ended with lines that left no result). `--graph` and `--plan` show every line a Bash chunk waits for, and a line below a chunk shows the chunk. A fixed `svar` child's held names are held by the line that calls it, like `@tx` since 0.18.0 |
 | 0.18.0 | Six fixes found by building ten tools with Svar. `svar_path` and `svar_native` in `sh` lines for Windows programs (children keep `MSYS_NO_PATHCONV=1`, so `curl -o /dev/null` ended with 23 and `git init /tmp/x` made `C:\tmp\x`). `@after(name, ...)` waits for lines that are not read, and under `--again` sees only their effects (a named line never waited for the line above it, and `--again` ran every read-only line below any line that ran again). `@undo` on a rescue: a rollback that succeeds no longer turns a failed run into exit 0. `@tx` across `svar` lines: a child's group of the same name hands its writes to the parent. `summary.said` (the reply's groups as keys, also in the brief reply) and `--lang`: the text follows the locale, and a check that read it broke between Git Bash and WSL |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 

@@ -221,4 +221,102 @@ As t, plz.
 fromenv = sh("echo \"[${FROMENV-}]\"")
 E
 ok pipe_left_keeps_user_env 'field fromenv "\"out\":\"[from-user-env]\""'
+# --- 0.18.2: 講義の手元から届いたイシュー五件（2026-12-15・su-mi-ka/Svar a430840） ---
+# 1. 握る名に $ や ] があっても、名は字のまま握る（実行だけが声を出さずに落ちない）
+run c_hold_odd <<'E'
+As t, plz.
+@hold($safe)
+d1 = sh("echo s-1 >> odd.log; sleep 0.3; echo e-1 >> odd.log")
+@hold($safe)
+d2 = sh("echo s-2 >> odd.log; sleep 0.3; echo e-2 >> odd.log")
+@hold(a]b, `x`, ~y)
+d3 = sh("true")
+E
+ok hold_odd_name '((RC == 0)) && field d3 "\"state\":\"ok\"" && f=$(nth odd.log 1) && [[ $f == s-? && $(nth odd.log 2) == "e-${f#s-}" ]]'
+OUT=$(bash "$SVAR" --plan "$T/c_hold_odd.svar"); RC=$?
+ok hold_odd_plan '((RC == 0)) && has "\"hold\":[\"\$safe\"]" && has "\"hold\":[\"a]b\",\"\`x\`\",\"~y\"]"'
+# 2. @hold(*) の行が受け手を待っている間も、後ろに書いた行に先を越されない
+run c_alone_wait <<'E'
+As t, plz.
+pre = sh("echo s-pre >> aw.log; sleep 0.4; echo e-pre >> aw.log")
+@hold(*)
+meas = pre.sh("echo s-m >> aw.log; sleep 0.1; echo e-m >> aw.log")
+post = sh("echo s-post >> aw.log; sleep 0.1; echo e-post >> aw.log")
+E
+ok hold_alone_not_overtaken '((RC == 0)) && (($(pos aw.log s-post) > $(pos aw.log e-m)))'
+# 2b. ただし、その行が待つ後ろの行（組の後ろの行）は先に起こす（起こさないと待ちが終わらない）
+run c_alone_need <<'E'
+As t, plz.
+@tx(A)
+a = write("need.txt") <<'X'
+1
+X
+@hold(*)
+m = a.sh("cat need.txt")
+@tx(A)
+c = sh("true")
+E
+ok hold_alone_need '((RC == 0)) && field m "\"state\":\"ok\"" && field m "\"out\":\"1\""'
+# 3. 互い違いの二組は、待ちが輪になる。計画の時に輪を名指して断り、一行も走らせない
+run c_cycle <<'E'
+As t, plz.
+@tx(A)
+a = write("cyc.txt") <<'X'
+1
+X
+@tx(B)
+b = a.sh("true")
+@tx(A)
+c = b.sh("true")
+E
+ok wait_cycle '((RC == 2)) && [[ ! -e cyc.txt ]] && has "待ちが輪になる: 「b」 → 組「A」の「c」 → 「b」" && has "\"line\":7"'
+OUT=$(bash "$SVAR" --plan "$T/c_cycle.svar"); RC=$?
+ok wait_cycle_plan '((RC == 2)) && has "待ちが輪になる"'
+# 3b. 塊を挟んでも輪は見える（塊は上の全部を待つ）
+run c_cycle_block <<'E'
+As t, plz.
+@tx(A)
+a = write("cyc2.txt") <<'X'
+1
+X
+b = a.sh("true")
+echo between
+@tx(A)
+c = sh("true")
+E
+ok wait_cycle_block '((RC == 2)) && [[ ! -e cyc2.txt ]] && has "待ちが輪になる: 「b」 → 組「A」の「c」 → 「bash:7」 → 「b」"'
+# 4. 図と計画は、素の bash の塊が待つ相手を全部出す（上の行のうち、ほかの上の行に待たれていない物）
+run c_block <<'E'
+As t, plz.
+a = sh("sleep 0.4; echo a >> blk.log")
+b = sh("true")
+echo blk >> blk.log
+c = sh("true")
+E
+ok block_waits_a '((RC == 0)) && [[ $(nth blk.log 1) == a && $(nth blk.log 2) == blk ]]'
+OUT=$(bash "$SVAR" --graph "$T/c_block.svar"); RC=$?
+ok graph_block_waits_all '((RC == 0)) && has "L0 -.-> L2" && has "L1 -.-> L2" && has "L2 -.-> L3"'
+OUT=$(bash "$SVAR" --plan "$T/c_block.svar"); RC=$?
+ok plan_block_waits_all '((RC == 0)) && has "\"name\":\"bash:4\",\"call\":\"sh\",\"wave\":1,\"waits\":[\"a\",\"b\"]" && has "\"name\":\"c\",\"call\":\"sh\",\"wave\":2,\"waits\":[\"bash:4\"]"'
+run c_block_chain <<'E'
+As t, plz.
+a = sh("true")
+b = a.sh("true")
+echo blk
+E
+OUT=$(bash "$SVAR" --plan "$T/c_block_chain.svar"); RC=$?
+ok plan_block_waits_frontier '((RC == 0)) && has "\"name\":\"bash:4\",\"call\":\"sh\",\"wave\":2,\"waits\":[\"b\"]"'
+# 5. 中身の決まった子が握る名は、子を呼ぶ行が親の中で握る（親の同じ名の行と重ならない）
+run c_child_hold <<'E'
+As t, plz.
+@hold(rec)
+p = sh("echo s-p >> ch.log; sleep 0.5; echo e-p >> ch.log")
+k = svar <<'CHILD'
+@hold(rec)
+inner = sh("echo s-in >> ch.log; sleep 0.5; echo e-in >> ch.log")
+CHILD
+E
+ok child_hold_lifted '((RC == 0)) && f=$(nth ch.log 1) && [[ $(nth ch.log 2) == "e-${f#s-}" ]]'
+OUT=$(bash "$SVAR" --plan "$T/c_child_hold.svar"); RC=$?
+ok child_hold_plan '((RC == 0)) && has "\"name\":\"k\",\"call\":\"svar\",\"wave\":0,\"waits\":[],\"effect\":\"外へ効くかもしれない\",\"hold\":[\"rec\"]"'
 cd "$_cw" || exit 2

@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.18.1
+SVAR_VERSION=0.18.2
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -100,6 +100,10 @@ declare -A MSG_EN=(
   [parse_svar_source]='Give svar exactly one script: a <<DELIMITER block, a quoted string, or a pipe from a preceding statement (receiver | svar()).'
   [parse_svar_empty]='The svar script contains only blank lines or comments. Expected statements to expand.'
   [parse_svar_invalid]='The svar script on this line would be refused before running (its line %s): %s'
+  [parse_wait_cycle]='The waits form a cycle: %s (-> points to what a step waits for). No step in it could ever start, so nothing ran.'
+  [cyc_hop]='"%s"'
+  [cyc_tx_hop]='transaction "%s", step "%s"'
+  [cyc_arrow]=' -> '
   [parse_verify_svar]='@verify cannot use svar. Check the result with sh, wsl, py, node or read.'
   [parse_hello_tty]='Hello, world is for a person at a terminal, and standard input is not a terminal. Nothing ran. A program names itself with As NAME, plz. and does not say Hello, world.'
   [parse_hello_twice]='Hello, world may be said once in a script (line %s said it). Nothing ran.'
@@ -294,6 +298,10 @@ declare -A MSG_JA=(
   [parse_svar_source]='svar には記術が一つ要る（<<区切り の塊・"文字"・受け手 | svar() のどれか一つ）'
   [parse_svar_empty]='svar の記術に中身が無い（空の行と注釈だけ）。展開して走る物が無い'
   [parse_svar_invalid]='この行の svar の記術は、走らせる前に断られる（その %s 行目）: %s'
+  [parse_wait_cycle]='待ちが輪になる: %s（→ は待つ相手）。輪の中の行はどれも起こせないので、一行も走らせなかった'
+  [cyc_hop]='「%s」'
+  [cyc_tx_hop]='組「%s」の「%s」'
+  [cyc_arrow]=' → '
   [parse_verify_svar]='@verify に svar は使えない（確かめは sh・wsl・py・node・read で）'
   [parse_hello_tty]='「Hello, world」は端末の前の人間が人間権限に上がる行。標準入力が端末ではないので、一行も走らせない（プログラムは As 名前, plz. で名乗るだけで、Hello, world は言わない）'
   [parse_hello_twice]='「Hello, world」は一つの記術に一度だけ（%s 行目で言っている）。一行も走らせない'
@@ -883,6 +891,7 @@ svar_check() {
   rc=$?
   while IFS= read -r l; do
     [[ $l == '{"plan":'* ]] && plan=$l
+    [[ $l == svar-holds* ]] && lift_holds "$i" "$l"
     [[ -z $cn && $l =~ $RE_SUBNOTE ]] && cl=${BASH_REMATCH[1]} cn=${BASH_REMATCH[2]}
   done <<<"$res"
   if ((rc == 0)) && [[ -n $plan ]]; then SUBPLAN[i]=$plan; return 0; fi
@@ -1953,7 +1962,7 @@ do_graph() {
       [[ -n ${seen[$d]-} ]] && continue
       seen[$d]=1; printf '  L%s -- "{}" --> L%s\n' "$d" "$i"
     done
-    if ((ISBASH[i] && i > 0)); then printf '  L%s -.-> L%s\n' "$((i - 1))" "$i"
+    if ((ISBASH[i])); then for d in ${BWAIT[i]-}; do printf '  L%s -.-> L%s\n' "$d" "$i"; done
     elif ((BARR[i] >= 0)) && [[ -z ${seen[${BARR[i]}]-} ]]; then printf '  L%s -.-> L%s\n' "${BARR[i]}" "$i"; fi
     for d in ${AFT[i]-}; do printf '  L%s -. after .-> L%s\n' "$d" "$i"; done
   done
@@ -1971,6 +1980,10 @@ do_plan() {
   for ((i = 0; i < N; i++)); do
     ws=''
     for d in ${DEPS[i]}; do jset n "${NAME[d]}"; ws+="$n,"; done
+    # 0.18.2: 素の bash の塊は上の全部を待つ。上の行のうち、ほかの上の行に待たれていない物を出す（そこまで待てば上の全部を待った）。
+    # 塊の後ろの行は、その塊を待つ / a bash block waits for everything above; show the lines no other line above waits for
+    if ((ISBASH[i])); then for d in ${BWAIT[i]-}; do jset n "${NAME[d]}"; ws+="$n,"; done
+    elif ((BARR[i] >= 0)) && [[ " ${DEPS[i]} " != *" ${BARR[i]} "* ]]; then jset n "${NAME[BARR[i]]}"; ws+="$n,"; fi
     jset n "${NAME[i]}"; effect_of "$i" ef; jset ef "$ef"
     local sj=''; if ((PIPE[i])); then jset sj "${NAME[RECV[i]]}"; sj=",\"stdin\":$sj"; fi
     if ((EACH[i])); then local ej; jset ej "${NAME[RECV[i]]}"; sj+=",\"each\":$ej"; fi
@@ -2010,7 +2023,7 @@ hold_free() {
   # 名前の資源は控えなくてよい: 握っている行が終わったのと同じ周回で、起こす前に tx_settle が書くから
   ((RESV_ALL)) && return 1
   for h in "${hs[@]}"; do
-    if [[ $h == '*' ]]; then ((running == 0)) || return 1; else [[ -z ${HELD[$h]+x} ]] || return 1; fi
+    if [[ $h == '*' ]]; then ((running == 0)) || return 1; else [[ -z ${HELD[$h]-} ]] || return 1; fi
   done
   return 0
 }
@@ -2023,7 +2036,9 @@ hold_drop() {
   local -a hs; local h
   ((ALONE == $1)) && ALONE=-1
   read -ra hs <<<"${HOLD[$1]}"
-  for h in "${hs[@]}"; do [[ $h != '*' && ${HELD[$h]-} == "$1" ]] && unset "HELD[$h]"; done
+  # 0.18.2: unset "HELD[$h]" は添字をもう一度開くので、$ を含む名（$safe）が変数として読まれて落ちていた。空にして放す
+  # 0.18.2: unset "HELD[$h]" expanded the key a second time (a name like $safe was read as a variable); empty it instead
+  for h in "${hs[@]}"; do [[ $h != '*' && ${HELD[$h]-} == "$1" ]] && HELD[$h]=''; done
   return 0
 }
 # tx_settle — 組（@tx）の行が全部終わったら決める。全部 ok なら控えた write を書いた順に書く先へ置き、
@@ -2093,7 +2108,7 @@ tx_holds_busy() {
         RESV_ALL=1
         for ((j = 0; j < N; j++)); do ((STARTED[j] && !DONE[j])) && busy=0; done
       else
-        [[ -n ${HELD[$h]+x} ]] && busy=0
+        [[ -n ${HELD[$h]-} ]] && busy=0
       fi
     done
   done
@@ -2128,6 +2143,115 @@ tx_release() {
   RESV_ALL=0
   return 0
 }
+# 0.18.2: lift_holds 行 印の行 — 中身の決まった子（svar の行）が握る名を、子を呼ぶこの行が親の中で握る。
+# 子の中の行どうしは今までどおり子が持つ。走る時に決まる子（パイプ・{名.欄}）は、ここを通らない
+# 0.18.2: lift_holds LINE MARK - the names a fixed child holds are held, in the parent, by the line that calls it
+lift_holds() {
+  local i=$1 h
+  local -a hs
+  IFS=$'\t' read -ra hs <<<"${2#svar-holds}"
+  for h in "${hs[@]}"; do [[ -n $h && " ${HOLD[i]} " != *" $h "* ]] && HOLD[i]+=" $h"; done
+  return 0
+}
+# 0.18.2: sub_holds — 子の --plan が、記術の中で握る名を全部（孫から上がった名も）一行で親へ渡す（名に空白とタブは入らない）
+# 0.18.2: sub_holds - a child's --plan hands every held name (its grandchildren's too) to its parent on one line
+sub_holds() {
+  local i h out=''
+  local -a hs
+  for ((i = 0; i < N; i++)); do
+    read -ra hs <<<"${HOLD[i]}"
+    for h in "${hs[@]}"; do [[ $out$'\t' == *$'\t'"$h"$'\t'* ]] || out+=$'\t'$h; done
+  done
+  printf 'svar-holds%s\n' "$out"
+}
+# 0.18.2: wait_check — 行の待ちを一つの図に読み、輪を断る（輪の中の行は、どれも起こせない）。待ちは後ろから前へ向かう。
+# 前の行が後ろの行を待つのは組（@tx）からだけ: 組の外から組の行を読む行は、組が決まる（組の行が全部終わる）まで待つ。
+# 同じ図から、@hold(*) の行が待つ後ろの行（NEED）と、素の bash の塊が待つ相手（BWAIT）も決める
+# 0.18.2: wait_check - read every wait as one graph and refuse a cycle. Waits point backwards, except through @tx groups
+wait_check() {
+  local i j d g m s u v
+  local -a E=() mk=()
+  local -A TM=() WHY=()
+  FWDN='' BWAIT=() NEED=()
+  for ((i = 0; i < N; i++)); do [[ -n ${TX[i]} ]] && TM[${TX[i]}]+=" $i"; done
+  for ((i = 0; i < N; i++)); do
+    E[i]=''
+    for d in ${DEPS[i]} ${AFT[i]-}; do
+      E[i]+=" $d"
+      g=${TX[d]}
+      [[ -n $g && $g != "${TX[i]}" ]] || continue
+      for m in ${TM[$g]}; do
+        E[i]+=" $m"; WHY[$i,$m]=$g
+        ((m > i)) && [[ " $FWDN " != *" $i "* ]] && FWDN+=" $i"
+      done
+    done
+    ((!ISBASH[i] && BARR[i] >= 0)) && E[i]+=" ${BARR[i]}"
+  done
+  for ((i = 0; i < N; i++)); do
+    ((ISBASH[i])) || continue
+    s=${BARR[i]}; ((s < 0)) && s=0
+    mk=()
+    for ((j = s; j < i; j++)); do
+      ((j == BARR[i])) && continue
+      for d in ${DEPS[j]} ${AFT[j]-}; do mk[d]=1; done
+      ((!ISBASH[j] && BARR[j] >= 0)) && mk[BARR[j]]=1
+    done
+    BWAIT[i]=''
+    for ((j = s; j < i; j++)); do [[ -n ${mk[j]-} ]] || BWAIT[i]+=" $j"; done
+  done
+  # 前へ跳ぶ待ちが無ければ、輪は作れない（待ちは全部前を指す）/ with no forward wait there is no cycle
+  [[ -n $FWDN ]] || return 0
+  for u in $FWDN; do
+    for v in ${E[u]}; do
+      ((v > u)) || continue
+      wait_reach "$v"
+      if [[ -n ${RV[u]-} ]] || ((u <= RLO)); then wait_cycle "$u" "$v"; fi
+    done
+  done
+  for ((i = 0; i < N; i++)); do
+    [[ " ${HOLD[i]} " == *' * '* ]] || continue
+    wait_reach "$i"
+    for ((j = i + 1; j < N; j++)); do [[ -n ${RV[j]-} ]] && NEED[i]+=" $j"; done
+  done
+  return 0
+}
+# wait_reach 行 — その行から待ちを辿って届く行（RV・親は RP）。塊は上の全部へ届く（RLO 以下は全部・RLOB がその塊）。
+# wait_check の局所（E・FWDN）を読む / lines reachable from LINE by following waits; a block reaches everything above it
+wait_reach() {
+  local x y h=0
+  local -a q=("$1")
+  RV=() RP=() RLO=-1 RLOB=-1
+  RV[$1]=1
+  while ((h < ${#q[@]})); do
+    x=${q[h]}; h=$((h + 1))
+    if ((ISBASH[x])); then
+      if ((x - 1 > RLO)); then RLO=$((x - 1)) RLOB=$x; fi
+      for y in $FWDN; do ((y < x)) && [[ -z ${RV[y]-} ]] && { RV[y]=1; RP[y]=$x; q+=("$y"); }; done
+    fi
+    for y in ${E[x]}; do [[ -n ${RV[y]-} ]] || { RV[y]=1; RP[y]=$x; q+=("$y"); }; done
+  done
+  return 0
+}
+# wait_cycle 前の行 後ろの行 — 輪を名指して断る（終了 2）。組で待つ所は組の名を添える / name the cycle and refuse it
+wait_cycle() {
+  local u=$1 v=$2 x p prev out hop
+  local -a path=("$u")
+  x=$u
+  while ((x != v)); do
+    if [[ -n ${RP[x]-} ]]; then p=${RP[x]}; else p=$RLOB; fi
+    path=("$p" "${path[@]}"); x=$p
+  done
+  msg cyc_hop "$NS${NAME[u]}"; out=$MSG; prev=$u
+  for x in "${path[@]}"; do
+    if [[ -n ${WHY[$prev,$x]-} && " ${DEPS[prev]} ${AFT[prev]-} " != *" $x "* ]]; then
+      msg cyc_tx_hop "${WHY[$prev,$x]}" "$NS${NAME[x]}"
+    else
+      msg cyc_hop "$NS${NAME[x]}"
+    fi
+    hop=$MSG; msg cyc_arrow; out+=$MSG$hop; prev=$x
+  done
+  fail2_msg "${SRCL[u]}" parse_wait_cycle "$out"
+}
 # ready_line 行 — 待つ相手が全部終わったか（塊は上の全部、塊の後ろの行はその塊も）。do_run の DONE と DP を読む
 ready_line() {
   local i=$1 d
@@ -2160,7 +2284,7 @@ do_run() {
   # SVAR_PAR に満たなければ、すぐ始まる。関係の無い行は待たない（波の壁を置かない）。
   # bash の塊は上の全部を待ち、塊の後ろの行はその塊を待つ（書いた順を守る）。
   # 声は前と同じ順（波の順、同じ波の中は書いた順）で、その波の行が全部終わった所で出す
-  local maxw=0 w i d running=0 nextw=0 low=0 fin=0 got DP=0 TLOW=0
+  local maxw=0 w i d running=0 nextw=0 low=0 fin=0 got DP=0 TLOW=0 star
   local -a WL=() STARTED=() DONE=() PIDOF=() TRIG=() AGW=()
   local -A HELD=() TXMEM=() TXRES=(); local ALONE=-1 RESV_ALL=0
   for ((i = 0; i < N; i++)); do
@@ -2178,9 +2302,13 @@ do_run() {
   done
   while ((fin < N)); do
     while ((TLOW < N)) && ((!TRIG[TLOW] || DONE[TLOW])); do ((TLOW++)); done
+    star=-1
     for ((i = low; i < N && running < SVAR_PAR; i++)); do
       ((STARTED[i])) && continue
-      ready_line "$i" || continue
+      # 0.18.2: @hold(*) の行がまだ起こせない間は、その行が待つ後ろの行（NEED）だけを起こす。後ろに書いた行に先を越させない
+      # 0.18.2: while an @hold(*) step cannot start yet, only the later steps it waits for may start
+      if ((star >= 0)) && [[ " ${NEED[star]-} " != *" $i "* ]]; then continue; fi
+      ready_line "$i" || { ((star < 0)) && [[ " ${HOLD[i]} " == *' * '* ]] && star=$i; continue; }
       # 資源（@hold）を握れなければ待つ。* を待つ行の後ろは起こさない（一本だけで走る番を、後ろの行に奪わせない）
       if ! hold_free "$i"; then [[ " ${HOLD[i]} " == *' * '* ]] && break; continue; fi
       exec_line "$i" &
@@ -2561,8 +2689,9 @@ main() {
   check_in
   load "$script"
   ((SUBDEPTH && N > SVAR_EXPAND_MAX)) && fail2_msg 0 rt_expand_max "$N" "$SVAR_EXPAND_MAX"
+  wait_check
   if ((want_plan == 2)); then do_graph; exit 0; fi
-  if ((want_plan)); then do_plan; exit 0; fi
+  if ((want_plan)); then ((SUBDEPTH)) && sub_holds; do_plan; exit 0; fi
   # パスワードを訊くのは根の svar だけ（子は親が確かめた人を受け継ぐ）/ only the root asks for the password
   ((HUMAN && !SUB_HUMAN)) && human_check
   do_run
