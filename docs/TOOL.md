@@ -1,5 +1,7 @@
 # Native agent tool
 
+Windows programs can also call `bin/svar.exe` directly after running `windows/build.ps1`. This console executable starts Git Bash and inherits standard input, output, error, and the current directory. Pass the program as a file or send it to `svar -` on stdin. The executable transports its received argument vector in a UTF-8 file with NUL separators. The calling shell still interprets its own command line, and the Windows process argument limit still applies. Use `tests/windows-launch.ps1` to exercise both shell lookup and direct process calls. The FIO tool below remains available.
+
 The FIO tool named `svar` runs this interpreter, using file transport for both the program and the argument vector.
 The tool is a Python host adapter; the shell interpreter itself remains Bash-only.
 

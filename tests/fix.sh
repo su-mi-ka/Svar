@@ -34,7 +34,13 @@ grep -Fq '"after":"checked = written?.sh(' proposal || fail 'condition proposal'
 grep -Fq '"after":"restore = written!.sh(' proposal || fail 'upstream recovery proposal'
 grep -Fq '"line":12,"name":"restore","call":"sh","wave":1,"waits":["written"]' proposal || fail 'preview wave'
 run --auto input > actual || fail run
-[[ -e started && -e repaired && -e unconditional && ! -e misplaced ]] || fail 'auto chose wrong execution path'
+[[ -e repaired && -e unconditional && ! -e misplaced ]] || fail 'auto chose wrong execution path'
+if [[ ! -e started ]]; then
+  # The no-Python suite deliberately makes every interpreter exit with an error.
+  # Recovery must still run. With a working interpreter, the marker is required.
+  py=${SVAR_PYTHON:-$(command -v python3 || command -v python || command -v py || true)}
+  if [[ -n $py ]] && "$py" -c 'pass' >/dev/null 2>&1; then fail 'Python step was not run'; fi
+fi
 grep -Fq '"class":"review","selected":false' actual || fail 'undisclosed suggestion'
 grep -Fq '"line":12,"name":"restore","call":"sh","wave":2,"waits":["later"]' actual || fail 'actual wave'
 tail -n 1 actual | grep -Fq 'Ran after repair' || fail 'final repair report'

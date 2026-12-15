@@ -878,8 +878,16 @@ A=$(wc -c <"$T/sv6c/beat_o"); sleep 0.7; B=$(wc -c <"$T/sv6c/beat_o"); touch "$T
 ok serve_orphan_child_stopped '((RC == 1)) && ((A > 0 && A == B))'
 cat >"$T/svx.svar" <<'E'
 As t, plz.
-@serve(sh("test -s up")) svc = sh("echo 1 > up; sleep 0.4")
-late = svc.sh("sleep 1.2; echo done")
+@serve(sh("test -s up")) svc = sh <<'SH'
+echo "$BASHPID" > up
+until [[ -e release ]]; do sleep .05; done
+SH
+late = svc.sh <<'SH'
+pid=$(cat up)
+touch release
+for ((i=0; i<200; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep .05; done
+! kill -0 "$pid" 2>/dev/null && echo done
+SH
 E
 OUT=$(bash "$SVAR" --in "$T/sv6d" "$T/svx.svar" 2>&1); RC=$?
 ok serve_died_later_is_err '((RC == 1)) && has "\"stopped\":false,\"exited\":0" && has "\"svc\":\"err\"" && field late "\"out\":\"done\""'
