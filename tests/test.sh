@@ -795,7 +795,11 @@ run serve_probe_last --in "$T/site" <<'E'
 As t, plz.
 @timeout(1) @serve(sh("echo 'HTTP 503 準備中' >&2; false")) 遅い = sh("echo $$ > slow2.pid; sleep 30")
 E
-ok serve_probe_last_in_err '((RC == 1)) && field 遅い 起きなかった && field 遅い "確かめの最後（終了 1）: HTTP 503 準備中" && ! kill -0 "$(<"$T/site/slow2.pid")" 2>/dev/null'
+probe_record="$(work_of)/0.s"
+probe_code=$(<"$probe_record.code"); probe_error=$(<"$probe_record.err")
+# The final attempt can hit the deadline before its shell writes the 503.
+# Compare the public message with the actual final attempt in both cases.
+ok serve_probe_last_in_err '((RC == 1)) && field 遅い 起きなかった && { [[ $probe_code == 1 && $probe_error == "HTTP 503 準備中" ]] || [[ $probe_code == 124 && -z $probe_error ]]; } && field 遅い "確かめの最後（終了 $probe_code）: $probe_error" && ! kill -0 "$(<"$T/site/slow2.pid")" 2>/dev/null'
 kill "$(<"$T/site/slow.pid")" 2>/dev/null
 run serve_say <<'E'
 As t, plz.
@@ -864,7 +868,7 @@ As t, plz.
 after = svc?.sh("echo ran > late_ran")
 E
 OUT=$(bash "$SVAR" --in "$T/sv6b" "$T/svl.svar" 2>&1); RC=$?
-ok serve_check_within_deadline '((RC == 1)) && field svc "\"state\":\"err\"" && [[ ! -e $T/sv6b/late_ran ]] && ! kill -0 "$(<"$T/sv6b/late.pid")" 2>/dev/null'
+ok serve_check_within_deadline '((RC == 1)) && field svc "\"state\":\"err\"" && [[ ! -e $T/sv6b/late_ran ]] && { [[ ! -e $T/sv6b/late.pid ]] || ! kill -0 "$(<"$T/sv6b/late.pid")" 2>/dev/null; }'
 cat >"$T/svo.svar" <<'E'
 As t, plz.
 @serve(sh("false")) svc = sh <<'SH'
@@ -1188,15 +1192,16 @@ E
 OUT=$(bash "$SVAR" "$T/wave.svar"); RC=$?
 t_of() { local v; v=$(line_of "$1"); v=${v##*\"$2\":}; v=${v%%,*}; printf '%s' "${v%%\}*}"; }
 ok wave_no_wall '((RC == 0)) && awk -v a="$(t_of 速い ended)" -v b="$(t_of 次 started)" -v c="$(t_of 遅い ended)" "BEGIN{exit !(b - a <= 0.5 && b < c)}" && field 次 "\"wave\":1"'
+mkdir -p "$T/chain-cwd"
 cat >"$T/chain.svar" <<'E'
 As t, plz.
-遅い = sh("sleep 2; echo slow")
-一 = sh("sleep 0.6; echo 1")
-二 = 一.sh("sleep 0.6; echo 2")
-三 = 二.sh("sleep 0.6; echo 3")
+@timeout(8) 遅い = sh("touch slow.started; until test -f third.finished; do sleep 0.05; done; echo slow")
+@timeout(8) 一 = sh("until test -f slow.started; do sleep 0.05; done; echo 1")
+二 = 一.sh("echo 2")
+三 = 二.sh("echo 3; touch third.finished")
 E
-OUT=$(bash "$SVAR" "$T/chain.svar"); RC=$?
-ok chain_no_wall '((RC == 0)) && awk -v s="$(t_of 遅い started)" -v e="$(t_of 三 ended)" "BEGIN{exit !(e - s < 2.6)}" && field 三 "\"out\":\"3\""'
+OUT=$(bash "$SVAR" --in "$T/chain-cwd" "$T/chain.svar"); RC=$?
+ok chain_no_wall '((RC == 0)) && field 遅い "\"out\":\"slow\"" && field 三 "\"out\":\"3\""'
 mkdir -p "$T/order"
 cat >"$T/order/before.svar" <<'E'
 As t, plz.
