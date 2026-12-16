@@ -183,10 +183,10 @@ E
 ok tx_alone_waits_for_all '((RC == 0)) && field late "\"out\":\"new\\nnew\"" && [[ $(cat out/s.txt) == new ]]'
 
 # --- 0.15.0: 終了 0 でも、| の後ろに終了コードが隠れる行は「できたと言える」に混ぜない ---
-# 0.22.0: 古い読み（unknown）は --no-auto で確かめる。Auto の読みは下の pipe_known_* が見る
+# 0.23.0: 命令の名を読めない左（走るまで決まらない $x）は 0.16.0 と同じ unknown。名を読める左は下の pipe_known_* が見る
 run c_piped --no-auto <<'E'
 As t, plz.
-hidden = sh("false | tail -1")
+hidden = sh("x=false; $x | tail -1")
 seen = sh("echo fine")
 @strict strict = sh("echo fine | tail -1")
 @expect("fine") ex = sh("echo fine | tail -1")
@@ -203,23 +203,33 @@ ok reply_piped_named '((RC == 3)) && field hidden "\"state\":\"unknown\"" && has
 # --- 0.16.0: sh の行は BASH_ENV の EXIT の罠で、最後の | の終了コードを読む。終了 0 でも左が落ちていれば ok と言わない ---
 run c_pipe_left --no-auto <<'E'
 As t, plz.
-gone = sh("false | tail -1")
+gone = sh("x=false; $x | tail -1")
 sig = sh("seq 1 200000 | head -1")
 fine = sh("echo ok | tail -1")
-two = sh("cd . && false | cat")
+two = sh("cd . && f=false && $f | cat")
 leak = sh("echo \"[${BASH_ENV-}][${SVAR_PIPE_OUT-}][${SVAR_USER_BASH_ENV-}]\"")
 nest = sh("bash -c 'false | cat'; echo done")
 lastok = sh("false | cat; true")
 endcat = sh("echo a; echo b | cat")
+sigq = sh("echo '|' >/dev/null; seq 1 200000 | head -1")
 E
 ok pipe_left_unknown '((RC == 3)) && field gone "\"state\":\"unknown\"" && field gone "最後の | の左が終了 1 で終わった" && field two "\"state\":\"unknown\"" && has "でもよい）: gone（左が終了 1）、two（左が終了 1）"'
-ok pipe_left_sigpipe 'field sig "\"state\":\"ok\"" && field sig "\"out\":\"1\""'
+# 0.23.0: 名を読めない左（引用の中の |）でも、SIGPIPE の 141 は失敗に数えない（名を読める左は pipe_known も外すので、こちらで見る）
+ok pipe_left_sigpipe 'field sig "\"state\":\"ok\"" && field sig "\"out\":\"1\"" && field sigq "\"state\":\"ok\""'
 ok pipe_left_env_clean 'field leak "\"out\":\"[][][]\"" && field nest "\"state\":\"ok\""'
-ok pipe_left_observed_done 'has "できたと言える: sig、fine、leak、nest、lastok、endcat"'
-# 0.22.0: Auto は最後の | の左の命令を台本の字から名指し、命令の決まりで判じる（false は失敗、SIGPIPE は失敗ではない）
-OUT=$(bash "$SVAR" --auto "$T/c_pipe_left.svar" 2>&1); RC=$?
-ok pipe_known_failed '((RC == 1)) && field gone "\"state\":\"err\"" && field gone "最後の | の左の false（終了 1）が失敗した" && field two "\"state\":\"err\"" && has "失敗した: gone、two"'
-ok pipe_known_rest 'field sig "\"state\":\"ok\"" && has "できたと言える: sig、fine、leak、nest、lastok、endcat"'
+ok pipe_left_observed_done 'has "できたと言える: sig、fine、leak、nest、lastok、endcat" && has "でもよい）: sigq"'
+# 0.23.0: 名を読める左は、Auto に関わらず命令の決まりで判じる（false は失敗、SIGPIPE は失敗ではない）
+for flag in --auto ''; do
+run c_pipe_known ${flag:+"$flag"} <<'E'
+As t, plz.
+gone = sh("false | tail -1")
+two = sh("cd . && false | cat")
+sig = sh("seq 1 200000 | head -1")
+fine = sh("echo ok | tail -1")
+E
+ok "pipe_known_failed${flag}" '((RC == 1)) && field gone "\"state\":\"err\"" && field gone "最後の | の左の false（終了 1）が失敗した" && field two "\"state\":\"err\"" && field two "最後の | の左の false（終了 1）が失敗した" && has "失敗した: gone、two"'
+ok "pipe_known_rest${flag}" 'field sig "\"state\":\"ok\"" && has "できたと言える: sig、fine"'
+done
 printf 'FROMENV=from-user-env\n' >"$T/compose/uenv.sh"   # export しない（svar 自身が読んだ値は子へ渡らない）
 BASH_ENV=$T/compose/uenv.sh run c_user_env <<'E'
 As t, plz.

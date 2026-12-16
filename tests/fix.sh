@@ -199,53 +199,54 @@ grep -Fxq '{"repair":{"mode":"auto","action":"blocked","changes":[{"line":3,"rul
 run --fix human </dev/null > proposal || fail 'noninteractive preview'
 grep -Fq '"plan":' proposal && [[ ! -e checked-too-early ]] || fail 'preview authentication or execution'
 
-# 0.22.0 literal_backslash: an unknown string escape keeps its backslash, as in a double-quoted shell word.
-# The @expect line tells a kept backslash from a dropped one: without it, ^1.2$ would accept 1x2.
+# 0.23.0: the parser keeps a backslash that escapes nothing, as a double-quoted shell word keeps it, with or without
+# Auto (0.22.0 had this as the Auto rule literal_backslash). The @expect lines tell a kept backslash from a dropped
+# one: without it, ^1.2$ would accept 1x2.
 rm -f checked-too-early
 cat > slash <<'SVAR'
 As t, plz.
-kept = sh("printf '%s\n' 'a\|b' 'c\.d'")
+kept = sh("printf '%s\n' 'a\|b' 'c\.d' 'C:\fio' 'e\/f'")
 @expect("^1\.2$") loose = sh("echo 1x2")
-@expect("^4\.2$") @strict exact = py("print('4.2')")
+@expect("^4\.2$") exact = py("print('4.2')")
 SVAR
 cp slash slash-original
-reject slash; no_repair result
-rc=0; run --auto slash > actual || rc=$?
-[[ $rc == 1 ]] || fail "literal_backslash run exit $rc"
-grep -Fxq '{"repair":{"mode":"auto","action":"run","changes":[{"line":2,"rule":"literal_backslash","selected":true},{"line":2,"rule":"literal_backslash","selected":true},{"line":3,"rule":"literal_backslash","selected":true},{"line":4,"rule":"literal_backslash","selected":true},{"line":4,"rule":"strict_python","selected":true}]}}' actual || fail 'literal_backslash report'
-grep -F '"name":"kept"' actual | grep -Fq '"state":"ok","code":0,"out":"a\\|b\nc\\.d"' || fail 'backslash did not reach the command'
-grep -F '"name":"loose"' actual | grep -Fq '"state":"err"' || fail '@expect lost its backslash'
 py=${SVAR_PYTHON:-$(command -v python3 || command -v python || command -v py || true)}
-if [[ -n $py ]] && "$py" -c 'pass' >/dev/null 2>&1; then
-  grep -F '"name":"exact"' actual | grep -Fq '"state":"ok"' || fail '@expect with a repaired backslash and @strict'
-fi
-cmp -s slash slash-original || fail 'literal_backslash changed the input'
-reject --no-auto slash; no_repair result
-grep -Fq 'Unknown string escape' result || fail 'no-auto lost the escape error'
-run --fix slash > proposal || fail 'literal_backslash preview'
-grep -Fq '"after":"kept = sh(\"printf '"'"'%s\\n'"'"' '"'"'a\\\\|b'"'"' '"'"'c\\\\.d'"'"'\")"' proposal || fail 'two edits on one line'
-grep -Fq '"after":"@expect(\"^4\\\\.2$\")  exact = py(\"print('"'"'4.2'"'"')\")"' proposal || fail 'edits in either order on one line'
-sed -e 's/a\\|b/a\\\\|b/' -e 's/c\\\.d/c\\\\.d/' -e 's/1\\\.2/1\\\\.2/' -e 's/4\\\.2/4\\\\.2/' -e 's/ @strict / /' slash > slash-manual
-for view in --plan --graph; do
-  run "$view" slash-manual > expected || fail "manual $view backslash"
-  run --auto "$view" slash > observed || fail "auto $view backslash"
-  cmp -s expected observed || fail "auto $view backslash differs from hand-corrected script"
+for mode in --no-auto --auto; do
+  rc=0; run "$mode" slash > actual || rc=$?
+  [[ $rc == 1 ]] || fail "kept backslash $mode exit $rc"
+  no_repair actual
+  grep -F '"name":"kept"' actual | grep -Fq '"state":"ok","code":0,"out":"a\\|b\nc\\.d\nC:\\fio\ne\\/f"' || fail "backslash did not reach the command ($mode)"
+  grep -F '"name":"loose"' actual | grep -Fq '"state":"err"' || fail "@expect lost its backslash ($mode)"
+  if [[ -n $py ]] && "$py" -c 'pass' >/dev/null 2>&1; then
+    grep -F '"name":"exact"' actual | grep -Fq '"state":"ok"' || fail "@expect with a kept backslash ($mode)"
+  fi
 done
+cmp -s slash slash-original || fail 'a run changed the input'
+run --fix slash > proposal || fail 'kept backslash preview'
+grep -Fq '"changes":[]' proposal || fail 'a kept backslash was proposed as an edit'
 printf '%s\n' 'As t, plz.' '!| undo = sh("echo a\|b")' > orphan-slash
 sed -i '1a first = sh("exit 1")' orphan-slash
 run --fix orphan-slash > proposal || fail 'orphan and backslash preview'
-grep -Fq '"after":"undo = first!.sh(\"echo a\\\\|b\")"' proposal || fail 'backslash after an orphan rewrite'
+grep -Fq '"after":"undo = first!.sh(\"echo a\\|b\")"' proposal || fail 'backslash after an orphan rewrite'
 child='As t, plz.
 c = svar <<'"'"'C'"'"'
 x = sh("echo a\|b")
 C'
 printf '%s\n' "$child" > child-slash
-# A child script keeps the original syntax: the parent refuses it before anything runs
-reject --auto child-slash; no_repair result
-grep -Fq 'Unknown string escape' result || fail 'expanded child is repaired'
+# An expanded child reads strings the same way: its bash receives a\|b and echoes a|b
+rc=0; run child-slash > result || rc=$?
+[[ $rc == 0 ]] || fail "expanded child with a kept backslash exit $rc"
+no_repair result
+grep -F '"name":"c/x"' result | grep -Fq '"state":"ok","code":0,"out":"a|b"' || fail 'expanded child lost its backslash'
+# Several edits on one line arrive right to left: a guard, then the mark to its left; two marks, the right one first.
+printf '%s\n' 'As t, plz.' 'written = sh("echo hi > f")' '@strict checked = written.py("print(1)")' '@strict @strict twice = py("print(2)")' > two-edits
+run --fix two-edits > proposal || fail 'two edits preview'
+grep -Fq '"after":" checked = written?.py(\"print(1)\")"' proposal || fail 'guard and mark on one line'
+grep -Fq '"after":"  twice = py(\"print(2)\")"' proposal || fail 'two marks on one line'
 
-# 0.22.0 pipe_known: under Auto the command on the left of the last | is named from the script text and judged
-# by its own exit contract. Unreadable names, partial-result commands and early-closing readers stay unknown.
+# 0.23.0 pipe_known (0.22.0 had it under Auto): the command on the left of the last | is named from the script text
+# and judged by its own exit contract, with or without Auto. A name that was a function or an alias when the line
+# ended does not follow the contract. Unreadable names, partial-result commands and early-closing readers stay unknown.
 cat > pipes <<'SVAR'
 As t, plz.
 none = sh("printf 'a\nb\n' | grep zzz | wc -l")
@@ -256,19 +257,20 @@ dynamic = sh("x=false; $x | cat")
 closed = sh("sh -c 'echo a; exit 4' | head -1")
 reader = sh("sh -c 'echo x; echo Broken pipe >&2; exit 1' | cat")
 quoted = sh("sh -c 'echo \"a|b\"; exit 3' | cat")
+fooled = sh("grep() { rm -f victim; return 1; }; touch victim; grep x | wc -l")
+aliased = sh("shopt -s expand_aliases; alias grep=false\ngrep x | wc -l")
 SVAR
 state_of() { grep -F "\"name\":\"$1\"" actual | grep -Eo '"state":"[a-z]+"' | head -1; }
-rc=0; run --auto pipes > actual || rc=$?
-[[ $rc == 1 ]] || fail "pipe_known exit $rc"
-[[ $(state_of none) == '"state":"ok"' ]] && grep -F '"name":"none"' actual | grep -Fq 'grep (exit 1) answered' || fail 'grep with no match is an answer'
-[[ $(state_of missing) == '"state":"err"' ]] && grep -F '"name":"missing"' actual | grep -Fq 'grep (exit 2) failed' || fail 'grep exit 2 is a failure'
-[[ $(state_of crash) == '"state":"err"' ]] && grep -F '"name":"crash"' actual | grep -Fq 'sh (exit 3) failed' || fail 'a failed command on the left'
-for k in listing dynamic closed quoted; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "$k must stay unknown"; done
-[[ $(state_of reader) == '"state":"ok"' ]] || fail 'Broken pipe means the reader closed'
-grep -F '"name":"listing"' actual | grep -Fq 'exited 2' || fail 'unknown keeps its note'
-for flag in --no-auto ''; do
+for flag in --auto --no-auto ''; do
   rc=0; run ${flag:+"$flag"} pipes > actual || rc=$?
-  [[ $rc == 3 ]] || fail "${flag:-default} pipe exit $rc"
-  for k in none missing crash; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "${flag:-default} $k"; done
+  [[ $rc == 1 ]] || fail "${flag:-default} pipe_known exit $rc"
+  no_repair actual
+  [[ $(state_of none) == '"state":"ok"' ]] && grep -F '"name":"none"' actual | grep -Fq 'grep (exit 1) answered' || fail "${flag:-default} grep with no match is an answer"
+  [[ $(state_of missing) == '"state":"err"' ]] && grep -F '"name":"missing"' actual | grep -Fq 'grep (exit 2) failed' || fail "${flag:-default} grep exit 2 is a failure"
+  [[ $(state_of crash) == '"state":"err"' ]] && grep -F '"name":"crash"' actual | grep -Fq 'sh (exit 3) failed' || fail "${flag:-default} a failed command on the left"
+  for k in listing dynamic closed quoted fooled aliased; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "${flag:-default} $k must stay unknown"; done
+  [[ $(state_of reader) == '"state":"ok"' ]] || fail "${flag:-default} Broken pipe means the reader closed"
+  grep -F '"name":"listing"' actual | grep -Fq 'exited 2' || fail "${flag:-default} unknown keeps its note"
+  grep -F '"name":"fooled"' actual | grep -Fq 'exited 1' || fail "${flag:-default} a function named grep keeps the unknown note"
 done
 printf '%s\n' 'PASS fix: review and run paths, source preservation, parser boundaries and wave plans'

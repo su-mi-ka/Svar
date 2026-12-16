@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.22.0
+SVAR_VERSION=0.23.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -69,8 +69,7 @@ declare -A MSG_EN=(
   [parse_expected_name]='Expected a name, found '\''%s'\''.'
   [parse_expected_string]='Expected a quoted string ("…"), found '\''%s'\''.'
   [parse_unclosed_string]='Unterminated quoted string.'
-  [parse_unicode_escape]='Expected four hexadecimal digits after %s.'
-  [parse_invalid_escape]='Unknown string escape '\''%s'\''.'
+  [parse_nul]='The script contains %s NUL bytes, which Bash strings cannot hold: they would vanish and join their neighbors.'
   [parse_unknown_call]='Unknown call '\''%s'\''.'
   [parse_heredoc_delimiter]='Expected a delimiter after <<. Start with a letter or underscore, then use letters, digits or underscores.'
   [parse_heredoc_quote]='Missing closing quote on the heredoc delimiter '\''%s'\''.'
@@ -119,7 +118,6 @@ declare -A MSG_EN=(
   [fix_guard]='A dot waits for %s to finish in any state. If this step requires its success, use ?. to skip it unless the receiver is ok.'
   [fix_location]='The edit could not be mapped to a source token.'
   [fix_no_receiver]='No immediately preceding named Svar step for the rescue. Specify its receiver.'
-  [fix_backslash]='%s is not a Svar string escape. Inside double quotes the shell keeps a backslash that escapes nothing, so the command receives %s as written; in the string it is spelled %s.'
   [parse_strict_call]='@strict supports only sh and wsl.'
   [parse_empty_command]='The command contains only blank lines or comments. Expected a command to run.'
   [parse_verify_say]='@verify cannot use say because it always succeeds without checking the result.'
@@ -280,8 +278,7 @@ declare -A MSG_JA=(
   [parse_expected_name]='名前が要る所に「%s」がある'
   [parse_expected_string]='文字（"…"）が要る所に「%s」がある'
   [parse_unclosed_string]='文字が閉じていない'
-  [parse_unicode_escape]='%s の後に十六進四桁が要る'
-  [parse_invalid_escape]='文字の書き方が読めない（%s）'
+  [parse_nul]='記術に NUL が %s バイトある（bash の文字列は NUL を持てず、黙って消えて前後の字がつながる）'
   [parse_unknown_call]='知らない呼び出し「%s」'
   [parse_heredoc_delimiter]='<< の後に区切りの名前（英字・数字・_）が要る'
   [parse_heredoc_quote]='区切り「'\''%s」の引用が閉じていない'
@@ -330,7 +327,6 @@ declare -A MSG_JA=(
   [fix_guard]='. は %s がどの状態で終わっても後続を走らせます。成功が必要なら ?. で ok の時だけ走らせます。'
   [fix_location]='直す字を原文の行に対応づけられませんでした。'
   [fix_no_receiver]='救済の直前に名前付きの Svar 行がありません。受け手を指定してください。'
-  [fix_backslash]='%s は svar の文字の書き方にありません。シェルの二重引用の中では何も逃がさないバックスラッシュが残るので、命令へ %s をそのまま渡します。文字では %s と書きます。'
   [parse_strict_call]='@strict は sh・wsl だけ'
   [parse_empty_command]='中身の無い命令（空の行と注釈だけ）。走っても何も確かめないので、ok と言わせない'
   [parse_verify_say]='@verify に say は使えない（いつも通る読み戻しは、何も確かめていない）'
@@ -577,7 +573,10 @@ read_ident() {
   [[ ${LINE:POS} =~ $RE_IDENT ]] || fail2_msg "$LNO" parse_expected_name "${LINE:POS:1}"
   printf -v "$1" '%s' "${BASH_REMATCH[1]}"; ((POS += ${#BASH_REMATCH[1]}))
 }
-# 文字列は JSON の書き方（\" \\ \n \t \r \/ \b \f \uXXXX）
+# 文字の逃がしは \" \\ \n \t \uXXXX の五つ（0.23.0）。ほかの \X は書いたまま残る（シェルの二重引用と同じく、
+# 何も逃がさない \ を残す）。0.22.0 までは JSON の書き方で、C:\fio の \f を改ページにし、\| は記術ごと断っていた
+# 0.23.0: the escapes are \" \\ \n \t \uXXXX. Any other \X stays as written, as a double-quoted shell word keeps a
+# backslash that escapes nothing. Up to 0.22.0 strings were JSON: C:\fio lost \f to a form feed, and \| refused the script
 read_str() {
   [[ ${LINE:POS:1} == '"' ]] || fail2_msg "$LNO" parse_expected_string "${LINE:POS:1}"
   ((POS++))
@@ -591,19 +590,13 @@ read_str() {
     if [[ $c == '\' ]]; then
       n=${LINE:POS+1:1}
       case $n in
-        '"') out+='"' ;; '\') out+='\' ;; '/') out+='/' ;;
-        n) out+=$'\n' ;; t) out+=$'\t' ;; r) out+=$'\r' ;; b) out+=$'\b' ;; f) out+=$'\f' ;;
+        '"') out+='"' ;; '\') out+='\' ;;
+        n) out+=$'\n' ;; t) out+=$'\t' ;;
         u) h=${LINE:POS+2:4}
-           [[ $h =~ ^[0-9A-Fa-f]{4}$ ]] || fail2_msg "$LNO" parse_unicode_escape '\u'
-           local LC_ALL=C.UTF-8; printf -v h "\\u$h"; out+=$h; LC_ALL=C; ((POS += 4)) ;;
-        *) # 0.22.0: Auto は、シェルの二重引用と同じく何も逃がさない \ を残す（命令へ \X をそのまま渡す）。文の中だけ
-           # 0.22.0: Auto keeps a backslash that escapes nothing, as a double-quoted shell word does. Statements only
-           if [[ -n $FIX_MODE && ${IN_STMT:-0} == 1 && -n $n ]]; then
-             msg fix_backslash "\\$n" "\\$n" "\\\\$n"
-             fix_token "$POS" 1 '\\' literal_backslash safe "$MSG"
-             out+='\'; ((POS++)); continue
-           fi
-           fail2_msg "$LNO" parse_invalid_escape "\\$n" ;;
+           if [[ $h =~ ^[0-9A-Fa-f]{4}$ ]]; then
+             local LC_ALL=C.UTF-8; printf -v h "\\u$h"; out+=$h; LC_ALL=C; ((POS += 4))
+           else out+='\'; ((POS++)); continue; fi ;;
+        *) out+='\'; ((POS++)); continue ;;
       esac
       ((POS += 2)); continue
     fi
@@ -730,7 +723,7 @@ refs_of() { # 文字の中の {名.欄} を名前のまま並べる（REFF は�
 }
 
 # The parser records edits at token positions. Embedded program text is never scanned for repairs.
-FIX_REPORTED=0 FIX_MODE='' FIX_EDITS='' FIX_TAIL='' FIX_SOURCE=() FIX_SHIFT=()
+FIX_REPORTED=0 FIX_MODE='' FIX_EDITS='' FIX_TAIL='' FIX_SOURCE=()
 fix_edit() { # zero-based source line, byte column, length, replacement, rule, safety, translated reason
   local n=$1 pos=$2 length=$3 replacement=$4 rule=$5 safety=$6 reason=$7
   if [[ $FIX_MODE == auto ]]; then
@@ -739,16 +732,13 @@ fix_edit() { # zero-based source line, byte column, length, replacement, rule, s
     FIX_EDITS+=${FIX_EDITS:+,}"{\"line\":$((n+1)),\"rule\":\"$rule\",\"selected\":true}"
     return 0
   fi
-  # 0.22.0: 直しは原文の位置で届く。同じ行の前の直しで字がずれた分を足す（左から届いても右から届いても同じ所に当たる）。
-  # 受け手の無い救済は行ごと書き直すので、その後の位置は書き直した行のもの
-  # 0.22.0: edits arrive at source positions. Add the shift of earlier edits on the same line, in any order.
-  # An orphan rescue rewrites the whole line, so later positions already refer to the rewritten line
-  local shift=0 e
-  for e in ${FIX_SHIFT[n]-}; do ((${e%%:*} < pos)) && ((shift += ${e#*:})); done
+  # 0.23.0: 同じ行の直しは右から左へ届く（文字の中の直しが無くなり、左の印の直しは文の終わりで届く）ので、
+  # 原文の位置のまま当たる。受け手の無い救済は行ごと書き直す
+  # 0.23.0: edits on one line arrive right to left (none is made inside a string any more, and a mark on the left
+  # is edited at the end of its statement), so source positions stay valid. An orphan rescue rewrites the line
   local before=${FIX_SOURCE[n]} after a b r
-  after=${before:0:pos+shift}$replacement${before:pos+shift+length}
+  after=${before:0:pos}$replacement${before:pos+length}
   FIX_SOURCE[n]=$after
-  if [[ $rule == orphan_rescue ]]; then FIX_SHIFT[n]=''; else FIX_SHIFT[n]+=" $pos:$((${#replacement} - length))"; fi
   jset a "$before"; jset b "$after"; jset r "$reason"
   FIX_EDITS+=${FIX_EDITS:+,}"{\"line\":$((n+1)),\"rule\":\"$rule\",\"class\":\"$safety\",\"selected\":true,\"before\":$a,\"after\":$b,\"reason\":$r}"
 }
@@ -785,7 +775,6 @@ parse_stmt() {
   IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]='' SUBPLAN[i]=''
   local m c token rhs receiver_pos receiver_len operator_pos k parent
   local -a strict_pos=() fragments=("${mark_lines[@]}" "$SRCI")
-  local IN_STMT=1
   mark_lines=()
   while [[ ${LINE:POS:1} == '@' ]]; do
     token=$POS
@@ -1066,7 +1055,24 @@ load() {
   local missing="^!\\|[${SP}]+(${ID}[${SP}]+=[${SP}]+)(${CALLS})([${SP}]*[(]|[${SP}]*<<)"
   STMT_LNO=''
   # $(<ファイル) は末尾の改行（Git Bash では CR LF の CR も）を外すので、目印を足して一字も落とさずに読む
-  if [[ $1 == - ]]; then text=$(cat; printf x); else [[ -r $1 ]] || fail2_msg 0 parse_unreadable_file "$1"; text=$(cat -- "$1"; printf x); fi
+  # 0.23.0: bash の文字列は NUL を持てない（$(cat) は黙って落とし、前後の字がつながる）。先に数え、あれば走らせない。
+  # 標準入力と <( ) の管は一度しか読めないので、一時ファイルに受けてから数えて読む
+  # 0.23.0: Bash strings cannot hold NUL ($(cat) drops it and joins its neighbors). Count first; refuse if any.
+  # Standard input and a <( ) pipe can be read once, so they are copied to a temporary file first
+  local src=$1 tf='' nul=0 chunk
+  if [[ $1 != - ]]; then [[ -r $1 ]] || fail2_msg 0 parse_unreadable_file "$1"; fi
+  if [[ $1 == - || ! -f $1 ]]; then
+    tf=$(mktemp) || fail2_msg 0 rt_temp_failed
+    if [[ $1 == - ]]; then cat >"$tf"; else cat -- "$1" >"$tf"; fi
+    src=$tf
+  fi
+  while IFS= read -r -d '' chunk; do ((++nul)); done <"$src"
+  if ((nul)); then
+    if [[ -n $tf ]]; then rm -f -- "$tf"; fi
+    fail2_msg 0 parse_nul "$nul"
+  fi
+  text=$(cat -- "$src"; printf x)
+  if [[ -n $tf ]]; then rm -f -- "$tf"; fi
   text=${text%x}
   local crlf=0; [[ $text == *$'\r\n'* ]] && crlf=1
   # CRLF だけを LF にする。単独の CR は残す（塊の途中でも、ファイルの終わりでも。一字も変えない）
@@ -1354,7 +1360,7 @@ PIPE_ENV='__svar_po=${SVAR_PIPE_OUT-}; __svar_ub=${SVAR_USER_BASH_ENV-}
 unset BASH_ENV SVAR_PIPE_OUT SVAR_USER_BASH_ENV
 svar_path() { if command -v cygpath >/dev/null 2>&1; then LC_ALL=C.UTF-8 cygpath -m -- "$1"; else printf "%s\n" "$1"; fi; }
 svar_native() { ( unset MSYS_NO_PATHCONV; exec "$@" ); }
-[[ -n $__svar_po ]] && trap '\''__svar_ps=("${PIPESTATUS[@]}" "$?"); printf "%s\n" "${__svar_ps[*]}" >"$__svar_po" 2>/dev/null'\'' EXIT
+[[ -n $__svar_po ]] && trap '\''__svar_ps=("${PIPESTATUS[@]}" "$?"); { printf "%s\n" "${__svar_ps[*]}"; declare -F; alias -p; } >"$__svar_po" 2>/dev/null'\'' EXIT
 [[ -n $__svar_ub ]] && . "$__svar_ub"'
 # pipe_left 行 置き場の頭 — 終了 0 の sh の行で、最後に走った | の左のどれかが 0 以外（SIGPIPE の 141 は除く）で
 # 終わっていたら、ok と言わずに unknown にする（0.16.0）。失敗か grep の 0 件かは分からないので err にはしない。
@@ -1371,9 +1377,11 @@ pipe_left() {
     [[ ${ps[k]} == 0 || ${ps[k]} == 141 ]] || bad+=${bad:+,}${ps[k]}
   done
   [[ -n $bad ]] || return 0
-  # 0.22.0: Auto は、左の命令を台本の字から名指せた時、その命令の決まりで判じる（pipe_known）
-  # 0.22.0: under Auto, a left command named by the script text is judged by its own exit-status contract
-  [[ $FIX_MODE == auto ]] && pipe_known "$i" "$P" "${ps[@]}" && return 0
+  # 0.23.0: 左の命令を台本の字から名指せて、走り終えた時にその名が関数でも別名でもなかった時は、その命令の決まりで
+  # 判じる（pipe_known）。0.22.0 は Auto の中だった。構文の直しではなく機械の読みなので、旗で状態を変えない
+  # 0.23.0: when the script text names the left command and that name was neither a function nor an alias at exit,
+  # it is judged by its own exit contract (pipe_known). 0.22.0 kept this under Auto; it is a reading, not a repair
+  pipe_known "$i" "$P" "${ps[@]}" && return 0
   msg rt_pipe_left "$bad"; JST=unknown JREASON=$MSG
   printf '%s' "$bad" >"$P.pipeleft"
 }
@@ -1521,8 +1529,17 @@ pipe_closes() {
   esac
   return 1
 }
-# pipe_known 行 置き場の頭 ps… — Auto の読み。左の命令の名が全部読めて、決まりで判じられれば JST を決めて 0
-# pipe_known LINE PREFIX STATUS... — under Auto, sets JST from each left command's contract and returns 0; else 1
+# pipe_shadowed 名 罠の記録 — 走り終えた時の関数と別名（罠が declare -F と alias -p で残した行）に名があるか
+# pipe_shadowed NAME TRAPFILE — whether NAME was a function or an alias at exit (lines from declare -F and alias -p)
+pipe_shadowed() {
+  local l
+  while IFS= read -r l; do
+    [[ $l == "declare -f"*" $1" || $l == "alias $1="* ]] && return 0
+  done <"$2"
+  return 1
+}
+# pipe_known 行 置き場の頭 ps… — 本体の読み（0.23.0）。左の命令の名が全部読めて、決まりで判じられれば JST を決めて 0
+# pipe_known LINE PREFIX STATUS... — sets JST from each left command's contract and returns 0; else 1 (0.23.0)
 pipe_known() {
   local i=$1 P=$2; shift 2
   local ps=("$@") n=$(($# - 1)) k s fail='' ans='' bp=0 j
@@ -1536,6 +1553,9 @@ pipe_known() {
     ((bp)) && continue
     pipe_name "${PSEQ[k]}"
     [[ -n $PNM ]] || return 1
+    # 走り終えた時その名が関数か別名なら、命令の決まりは使えない（grep という名の関数を grep と読まない）
+    # a name that was a function or an alias at exit does not follow the command's contract
+    pipe_shadowed "${PNM%% *}" "$P.pipe" && return 1
     if pipe_answers "$PNM"; then
       msg rt_pipe_left_named "$PNM" "$s"
       if [[ $s == 1 ]]; then ans+=${ans:+, }$MSG; else fail+=${fail:+, }$MSG; fi

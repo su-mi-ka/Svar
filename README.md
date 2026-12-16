@@ -20,14 +20,14 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.22.0 (`bin/svar`).
+This document specifies Svar 0.23.0 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ### Preview and run repairs
 
-Running a Svar file or stdin with `--auto` (or `SVAR_AUTO=1`) applies parser-recognized syntax repairs before the run. Since 0.22.0 Auto is not the default (0.21.0 and 0.21.1 enabled it by default); without it Svar reads the original syntax. A clean script produces the usual execution records either way. If Svar corrects syntax, it adds a JSON Lines `repair` record with the physical line and rule for each applied change. The input file stays intact. `--no-auto` wins over `SVAR_AUTO=1`, and an explicit `--auto` wins over `SVAR_AUTO=0`.
+Running a Svar file or stdin with `--auto` (or `SVAR_AUTO=1`) applies parser-recognized syntax repairs before the run. Auto exists so that a program a writer meant can run. It repairs syntax only: it never changes the semantics, that is, how the language reads the computed results (exit codes, outputs), and it is not where defects of the language are fixed (since 0.23.0 string escapes and the left of the last `|` are read the same with or without it). Since 0.22.0 Auto is not the default (0.21.0 and 0.21.1 enabled it by default): in the author's words, with Auto on by default the course of a run, its causes, its timeline and its meaning cannot be controlled as intended. Defects of the language itself are fixed by computation in the language, not by Auto; without it Svar reads the original syntax. A clean script produces the usual execution records either way. If Svar corrects syntax, it adds a JSON Lines `repair` record with the physical line and rule for each applied change. The input file stays intact. `--no-auto` wins over `SVAR_AUTO=1`, and an explicit `--auto` wins over `SVAR_AUTO=0`.
 
 For clients that parse JSON Lines, each entry in the execution record's `repair.changes` contains `line`, `rule`, and `selected: true`. If Svar has recognized a repair and subsequently refuses the program before it starts, it reports `repair.action: "blocked"`. A syntax refusal exits 2. A refusal before any repair is recognized can have just an error record. The `"run"` action means execution setup succeeded. The test itself can still return a nonzero code and leave an `err` in the trace.
 
@@ -41,10 +41,8 @@ Use `svar --fix script.svar` to preview corrections and suggestions, with the so
 | `!\| undo = sh(...)` | A rescue requires a named receiver. Only its `err` enables the handler. | Bind this incomplete form to the immediately preceding named step using `!.`. No input is piped. |
 | `check = writeStep.sh(...)` | A dot waits for completion in any state. A success guard waits for `ok`. | Preview `?.` when the receiver may have side effects. Auto retains the original edge. |
 | `check = writeStep?.sh(...)` followed by `undo = check!.sh(...)` | Failure of the write skips the check. A skipped check never triggers its rescue. | Preview attaching the rescue to the earlier operation. Review which failure the handler should cover. |
-| `x = sh("grep '1\.2' log")` | Svar strings use JSON escapes (`\" \\ \n \t \r \/ \b \f \uXXXX`); `\.` is not one. Inside double quotes the shell keeps a backslash that escapes nothing. | Spell it `\\.` (rule `literal_backslash`), so the command receives `\.` as written. Strings in `@expect`, `@reject` and `@in` are repaired the same way. Expanded child scripts are not repaired. |
-| `n = sh("grep ERROR app.log \| wc -l")` | The exit code is that of `wc`, the rightmost command. Since 0.16.0 the left exit codes are read through a trap, but Svar could not tell a failure from `grep` finding nothing, so the line was `unknown`. | After the run, name the left command from the script text and judge it by that command's exit contract (rule `pipe_known`, table below). The script text and the run are unchanged. |
 
-The left of the last `|` (0.22.0, `pipe_known`). When an `sh` line exits 0 but a command on the left of the last pipeline it ran does not, Auto names that command from the script text and applies its exit contract. Lines with a success condition (`@strict`, `@expect`, `@reject`, `@verify`) are still judged by that condition.
+The left of the last `|` (`pipe_known`; under Auto in 0.22.0, in every run since 0.23.0. The exit codes are computed results; reading them as `ok`, `err` or `unknown` is a deterministic machine reading that the language defines as its semantics. It belongs to the language itself, not to Auto, which repairs syntax toward what a writer meant). When an `sh` line exits 0 but a command on the left of the last pipeline it ran does not, Svar names that command from the script text and applies its exit contract, unless that name was a shell function or an alias when the line ended (the EXIT trap records `declare -F` and `alias -p`, so a function named `grep` is not read as grep). Lines with a success condition (`@strict`, `@expect`, `@reject`, `@verify`) are still judged by that condition.
 
 | Command on the left | Reading |
 |---|---|
@@ -54,8 +52,9 @@ The left of the last `|` (0.22.0, `pipe_known`). When an `sh` line exits 0 but a
 | Standard error contains `Broken pipe` | The reader closed first (Python and Node report it instead of dying by SIGPIPE): not a failure |
 | Any other command (`python`, `node`, `pytest`, `sh`, ...) | Nonzero (141, SIGPIPE, aside) is `err` |
 | The name cannot be read (a name decided at run time such as `$x`, a `\|` inside quotes or `$( )`, more than one pipeline in the text) | No guessing: `unknown`, as before |
+| The name was a function or an alias when the line ended | Its exit status is not the command's: `unknown` |
 
-Without Auto (the default, or `--no-auto`) the 0.21.1 reading (`unknown`) remains. Expanded child scripts keep it too.
+This reading does not depend on `--auto` (0.22.0 applied it only under Auto, so the same run had a different state with and without the flag). Expanded child scripts read the same way.
 
 A write’s exit status describes the whole step. Earlier changes made inside a Python or shell call can survive a later failure. Put recovery on the step whose effects it can reverse. If a later check also needs recovery, give that case its own handler. A failed read-back is `unknown` and does not select an error rescue.
 
@@ -65,7 +64,7 @@ To check a normalization on a deterministic example, apply the reported executio
 
 ### Develop with a failing test, then resume
 
-In an empty directory, save the following as `development.svar`. This example uses Bash, Svar 0.22.0 on `PATH`, and Python 3. The index step appends a line to a file, so its contents will tell you how many times that step actually ran.
+In an empty directory, save the following as `development.svar`. This example uses Bash, Svar 0.23.0 on `PATH`, and Python 3. The index step appends a line to a file, so its contents will tell you how many times that step actually ran.
 
 ```svar
 As Author, plz.
@@ -282,8 +281,13 @@ If Python or Node is not installed, only the lines that call it fail (exit code 
 
 ### 3.3 Strings and blocks
 
-A string is written `"..."` with the escapes of JSON: `\"` `\\` `\/` `\n` `\t` `\r` `\b` `\f` `\uXXXX`. Any other
-backslash, and a string that is not closed, stops the script before it runs.
+A string is written `"..."`. Its escapes are `\"` `\\` `\n` `\t` and `\uXXXX` (four hexadecimal digits). Any other
+backslash stays as written, as a double-quoted shell word keeps a backslash that escapes nothing: `"C:\fio"` reaches
+the command as `C:\fio`, `"a\|b"` as `a\|b`, and `"\users"` as `\users`. A string that is not closed stops the
+script before it runs, and so does a script that holds a NUL byte (Bash strings cannot hold one: it would vanish and
+join its neighbors). Write Windows paths with `/` (`C:/new`), because `\n` and `\t` are still escapes. Up to 0.22.0
+strings used the escapes of JSON: `\f` became a form feed, `\b` a backspace, `\r` a carriage return, `\/` a slash,
+and any other backslash refused the whole script.
 
 A block starts with `<<WORD` and ends at a line that is exactly `WORD` (letters, digits and `_`).
 `<<END` fills in `{name.out}` and friends. `<<'END'` passes the lines exactly as written: no interpolation, no
@@ -339,7 +343,7 @@ log = sh("echo done >> run.log")
 Svar prints one line, `{"state":"err","line":N,"note":"..."}`, and exits 2 without running any line when it finds:
 no actor; an actor that differs from `--as`; an unknown call or mark; a regular expression that cannot be read; a
 name that does not exist yet; a name given twice; `_` used as a name; `{_....}` without a receiver; `.again` without
-`@idem`; `@idem` or `@pure` without a reason; a string or block that is not closed; an unknown escape; unreadable
+`@idem`; `@idem` or `@pure` without a reason; a string or block that is not closed; a NUL byte in the script; unreadable
 characters at the end of a statement; a command or read-back with nothing in it (only blank lines and comments); a
 `write` without content; a pipe into a call that cannot read one; `--in` pointing at a directory that does not exist;
 a file that cannot be read; a `svar` call without exactly one script, or with an empty one; a fixed `svar` script that
@@ -821,6 +825,8 @@ bash tests/mutate.sh      # break bin/svar one place at a time; every break has 
 
 Earlier releases' commands, counts and platform-specific skips are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 
+The 0.23.0 interpreter (SHA-256 `d509263e9fe8c1034cc0a1c8b5e7e1f48b6bb6f2c9ecb386723f52c3be32b449`) passed `tests/test.sh` on Windows Git Bash (413 passed, 3 skipped) and WSL (350 passed). The WSL run with Python disabled passed 344 cases and skipped 6 Python cases. On WSL `compat.sh` (88), `l4-io.sh` (49), `l4-resume.sh` (104) and `l4-text.sh` (8) passed. Reading all 128 ASCII characters inside a string, raw and after a backslash: 0.22.0 refused the script for 119 characters after a backslash, turned `\/` `\b` `\f` `\r` into other characters, and dropped a NUL in the script silently. 0.23.0 refuses only NUL and a newline that ends the line inside a string (`tests/ascii.sh`). The 41 mutations of the 0.23.0 changes were each detected (WSL). The first run missed one, counting SIGPIPE as a failure: when the left command's name can be read, `pipe_known` also skips 141, so breaking one of the two guards did not show. A fence with an unreadable left name was added and the mutation run again.
+
 The 0.22.0 interpreter (SHA-256 `703d5fcc8f10f743327098be11973b58faf87d7631823754cfa5dbecfb10f2be`) passed `tests/test.sh` on Windows Git Bash (406 passed, 3 skipped) and WSL (343 passed). The WSL run with Python disabled passed 337 cases and skipped 6 Python cases. On WSL `compat.sh` (88), `l4-io.sh` (49), `l4-resume.sh` (104) and `l4-text.sh` (8) passed. Thirty-one mutations were each detected: fourteen of the two new rules, four of the opt-in Auto, and thirteen of the 0.16.0 pipe reading and the 0.21 Auto rules (WSL; `fix_default_off` first ended the suite silently under `set -e`, so the fence was made to fail by name and the mutation was rerun on Windows).
 
 The 0.21.1 interpreter (`179701e`, SHA-256 `71f13fa643c168fea9a2e6ae691392bb4a97df80521a12d9160ff51e0fd1d5d4`) passed `tests/test.sh` on Windows Git Bash (403 passed, 3 skipped) and WSL (340 passed). The WSL run with Python disabled passed 334 cases and skipped 6 Python cases. On Windows one interactive check lacked its prerequisites and two native-argument corruption cases did not arise on this installation. The native launcher tests passed. The eight selected Auto mutations were each detected.
@@ -864,6 +870,7 @@ This is a design interpretation. A shell call may already have changed files or 
 | 0.18.2 | Five issues found in a lecture on 0.18.1. A held name with `$` in it no longer fails the run silently after `--plan` accepted it (`unset "HELD[$h]"` expanded the key twice). An `@hold(*)` line waiting for its receiver is no longer overtaken by the lines written after it. Interleaved `@tx` groups that wait on each other in a cycle are refused before anything runs, naming the cycle (they ended with lines that left no result). `--graph` and `--plan` show every line a Bash chunk waits for, and a line below a chunk shows the chunk. A fixed `svar` child's held names are held by the line that calls it, like `@tx` since 0.18.0 |
 | 0.18.0 | Six fixes found by building ten tools with Svar. `svar_path` and `svar_native` in `sh` lines for Windows programs (children keep `MSYS_NO_PATHCONV=1`, so `curl -o /dev/null` ended with 23 and `git init /tmp/x` made `C:\tmp\x`). `@after(name, ...)` waits for lines that are not read, and under `--again` sees only their effects (a named line never waited for the line above it, and `--again` ran every read-only line below any line that ran again). `@undo` on a rescue: a rollback that succeeds no longer turns a failed run into exit 0. `@tx` across `svar` lines: a child's group of the same name hands its writes to the parent. `summary.said` (the reply's groups as keys, also in the brief reply) and `--lang`: the text follows the locale, and a check that read it broke between Git Bash and WSL |
 | 0.22.0 | Two Auto repairs, both from the ways the author's agent (Fio) stumbled in 98 runs after Auto became the default, while Auto repaired nothing: 3 scripts with a backslash in a string never ran, and 6 lines reported a failure on the left of a pipe only as `unknown` or a note. `literal_backslash` spells an unknown escape `\X` as `\\X`, so the command receives `\X` (the double-quoted shell rule). `pipe_known` names the command on the left of the last `|` from the script text and applies its exit contract; when the name cannot be read it does not guess and the line stays `unknown`. Several `--fix` edits on one line land in the right place whatever their order, and Auto no longer stops a run when a column cannot be mapped (it reports only line numbers). By the author's decision Auto is no longer the default: `--auto` or `SVAR_AUTO=1` turns it on, because while it was the default almost no run needed a repair |
+| 0.23.0 | Strings read the way a double-quoted shell word does. The escapes are `\"` `\\` `\n` `\t` `\uXXXX`; any other backslash stays as written (0.22.0 refused the script for `\|`, and turned `\f` `\b` `\r` `\/` into a form feed, a backspace, a carriage return and a slash, so `C:\fio` silently became `C:` and a form feed). The author asked whether this was a bug of the parser rather than of Auto, and to sweep the ASCII table: all 128 characters, raw and after a backslash, are now a test (`tests/ascii.sh`). The sweep also found that a NUL byte in a script vanished silently and joined its neighbors; such a script is now refused. Auto's `literal_backslash` rule is gone, as the parser keeps the backslash itself. `pipe_known` moved from Auto into every run: the author pointed out that it is a machine reading, not a repair, and asked to keep semantics (how the language reads a computed result, which can be formalized) apart from the computed results themselves (exit codes); and with Auto opt-in the same run had a different state with and without `--auto`. The script text alone could be fooled by a function named `grep`, so the EXIT trap now records the functions and aliases at exit and such a name stays `unknown`. |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

@@ -232,6 +232,20 @@ As t, plz.
 E
 ok unicode_escape 'field ユ "\"out\":\"ム\\t終\""'
 ok control_char_json 'field 制 "a\\u0001b"'
+# 0.23.0: 逃がしは \" \\ \n \t \uXXXX の五つ。ほかの \X は書いたまま届く（何も逃がさない \ は残る）
+run bs <<'E'
+As t, plz.
+道 = say("C:\fio\bin\repo\users a\|b c\.d e\/f g\xh")
+同 = say("a\\|b")
+逃 = say("q\"r\\s\nt\u3042")
+E
+ok backslash_run '((RC == 0))'
+ok backslash_kept 'field 道 "\"out\":\"C:\\\\fio\\\\bin\\\\repo\\\\users a\\\\|b c\\\\.d e\\\\/f g\\\\xh\""'
+ok backslash_doubled_same 'field 同 "\"out\":\"a\\\\|b\""'
+ok five_escapes 'field 逃 "\"out\":\"q\\\"r\\\\s\\ntあ\""'
+# ASCII の 128 字を、生で書いた時と \ の後ろに書いた時の両方で（NUL は断る）
+OUT=$(SVAR="$SVAR" bash "$HERE/tests/ascii.sh" 2>&1); RC=$?
+ok ascii_strings '((RC == 0))'
 run mu <<'E'
 As t, plz.
 セラフィム = say("名前の中のム（E3 83 A0）を空白と読まない")
@@ -709,9 +723,9 @@ SH
 @strict 厳 = sh("echo fine; echo note >&2")
 雑 = sh("echo note >&2")
 E
-# 0.16.0: 件 は grep が終了 2 で落ちた | の左なので unknown（標準エラーの札ではなく、左の札で名指す）
-ok reply_noisy_named '((RC == 3)) && field 件 "\"state\":\"unknown\"" && field 件 "最後の | の左が終了 2 で終わった" && has "できたと言える: 静、条、厳" && has "終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: 雑" && has "件（左が終了 2）"'
-# 0.22.0: Auto では grep の終了 2（読めないファイル）は失敗。0 件の終了 1 とは分ける
+# 0.23.0: 件 は grep が終了 2（読めないファイル）で落ちた | の左。grep の決まりで失敗と判じ、左の札で名指す（標準エラーの札ではない）
+ok reply_noisy_named '((RC == 1)) && field 件 "\"state\":\"err\"" && field 件 "最後の | の左の grep（終了 2）が失敗した" && has "できたと言える: 静、条、厳" && has "終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: 雑"'
+# 0.23.0: Auto を入れても同じ（構文の直しではないので、旗で状態を変えない）
 OUT=$(bash "$SVAR" --auto "$T/noisy.svar" 2>&1); RC=$?
 ok pipe_known_grep_error '((RC == 1)) && field 件 "\"state\":\"err\"" && field 件 "最後の | の左の grep（終了 2）が失敗した"'
 
