@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.23.1
+SVAR_VERSION=0.23.2
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -112,9 +112,9 @@ declare -A MSG_EN=(
   [parse_hello_child]='A script written by a step cannot say Hello, world. Only a person at a terminal can (a svar line after Hello, world passes human rights to its child).'
   [rt_sub_human_alone]='--sub-human is used by the svar call together with --sub. Nothing ran.'
   [fix_mode]='Choose only one of --fix, --auto and --no-auto. Use --fix or --auto with a script file or stdin. Only --auto can request repairs with --plan or --graph.'
-  [fix_strict]='Python already reports a nonzero exit as failure. Removing this shell-only mark keeps that check.'
+  [fix_strict]='Python already reads a nonzero exit as not passing. Removing this shell-only mark keeps that check.'
   [fix_orphan]='This rescue has no receiver. Bind it to the immediately preceding named step. Only its err state selects this branch, without piping stdin.'
-  [fix_receiver]='This rescue observes %s. If %s fails first, the guarded intermediate step is skipped. To recover the original operation, review this alternate receiver.'
+  [fix_receiver]='This rescue observes %s. If %s does not pass first, the guarded intermediate step is skipped. To recover the original operation, review this alternate receiver.'
   [fix_guard]='A dot waits for %s to finish in any state. If this step requires its success, use ?. to skip it unless the receiver is ok.'
   [fix_location]='The edit could not be mapped to a source token.'
   [fix_no_receiver]='No immediately preceding named Svar step for the rescue. Specify its receiver.'
@@ -143,13 +143,13 @@ declare -A MSG_EN=(
   [rt_exit_code]='exit code %s'
   [rt_no_items]='receiver "%s" produced no nonempty lines. Nothing ran.'
   [rt_item_limit]='%s items exceeded the SVAR_EACH_MAX limit of %s. Nothing ran'
-  [rt_items_failed]='of %s items, %s failed'
+  [rt_items_failed]='of %s items, %s did not pass'
   [rt_items_timed_out]='of %s items, %s timed out (they may have run)'
   [rt_serve_early_exit]='process exited before it was ready (exit code %s)'
   [rt_serve_wait]='service did not become ready within %s seconds and was stopped'
   [rt_serve_died]='service ended on its own before the end of the run (exit code %s)'
-  [rt_write_verify_failed]='file contents match, but @verify failed on this run'
-  [rt_reuse_verify_failed]='previously ok, but @verify failed on this run. No resend without @idem'
+  [rt_write_verify_failed]='file contents match, but @verify could not read it back on this run'
+  [rt_reuse_verify_failed]='previously ok, but @verify could not read it back on this run. No resend without @idem'
   [rt_reuse_verified]='the action from the previous run was verified on this run without resending'
   [rt_reuse_unknown]='the previous run sent the action, but its effect is unknown. No resend without @idem. Verify the effect.'
   [rt_reuse_upstream]='line "%s" above ran again, so the earlier result may be stale. Not run again; mark this line @pure or @idem to run it again'
@@ -232,7 +232,7 @@ declare -A MSG_EN=(
   [rt_expand_lost]='the expansion ended without a reply (exit code %s)'
   [rt_brief_value]='Unsupported SVAR_BRIEF "%s". Use 0 or 1.'
   [rt_command]='command'
-  [rt_refused]='Command not run because the input failed validation: %s'
+  [rt_refused]='Command not run because the input did not pass validation: %s'
   [bad_language]='Unsupported SVAR_LANG "%s". Use en or ja.'
   [catalog_error]='svar: missing or invalid message %s [%s]'
   [help]='svar %s — run Bash scripts and named steps
@@ -267,7 +267,7 @@ Annotations: @idem, @pure, @strict, @timeout, @expect, @reject, @verify,
 --brief (or SVAR_BRIEF=1) leaves out the fields that repeat the defaults. A step
 that is not ok loses only actor, effect, wave, started, ended and allow. Output
 read by later steps that all ended ok is replaced by its path.
-Exit codes: 0 success, 1 failed step, 3 unconfirmed result, 2 invalid script
+Exit codes: 0 success, 1 a step did not pass, 3 unconfirmed result, 2 invalid script
 or arguments, 4 argument integrity check or internal message catalog failure.
 Environment: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX SVAR_BRIEF
              SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE
@@ -321,9 +321,9 @@ declare -A MSG_JA=(
   [parse_hello_child]='行が書いた記術は「Hello, world」と名乗れない（名乗れるのは端末の前の人間だけ。Hello, world の後ろの svar の行は、子へ人間権限を渡す）'
   [rt_sub_human_alone]='--sub-human は svar の呼び出しが --sub と一緒に使う印。一行も走らせない'
   [fix_mode]='--fix・--auto・--no-auto は一つだけ指定してください。--fix と --auto はファイルまたは標準入力用です。--plan・--graph で実行時の修正を読むには --auto を指定してください。'
-  [fix_strict]='py は終了コードが 0 以外なら失敗です。シェル専用の @strict を外してもこの判定は効きます。'
+  [fix_strict]='py は終了コードが 0 以外なら、通らなかったと判じます。シェル専用の @strict を外してもこの判定は効きます。'
   [fix_orphan]='受け手のない救済を直前の名前付き行に結びます。その行が err の時だけ実行し、標準入力は渡しません。'
-  [fix_receiver]='この救済は %s を見ます。先に %s が失敗すると成功待ちの中間行は skipped です。元の処理を救済する意図なら受け手の候補を確認してください。'
+  [fix_receiver]='この救済は %s を見ます。先に %s が通らないと、通るのを待つ中間行は skipped です。元の処理を救済する意図なら受け手の候補を確認してください。'
   [fix_guard]='. は %s がどの状態で終わっても後続を走らせます。成功が必要なら ?. で ok の時だけ走らせます。'
   [fix_location]='直す字を原文の行に対応づけられませんでした。'
   [fix_no_receiver]='救済の直前に名前付きの Svar 行がありません。受け手を指定してください。'
@@ -474,7 +474,7 @@ As 名前, plz. の後に Hello, world なら名前はそのまま、Hello, worl
 --brief（SVAR_BRIEF=1）は既定と同じ字の欄を出しません。ok でない行から外すのは
 actor・effect・wave・started・ended・allow だけです。読んだ後ろの行が全部 ok なら、出力の代わりに全文の道を返します。
 記術の道を - にすると標準入力から読みます。
-終了: 0 成功、1 行の失敗、3 未確認、2 記術・引数の誤り、4 受け取り・内部の訳表の異常。
+終了: 0 成功、1 通らなかった行がある、3 未確認、2 記術・引数の誤り、4 受け取り・内部の訳表の異常。
 環境変数: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX SVAR_BRIEF
           SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE
           SVAR_EXPAND_DEPTH SVAR_EXPAND_MAX'

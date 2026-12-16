@@ -20,7 +20,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.23.1 (`bin/svar`).
+This document specifies Svar 0.23.2 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
@@ -37,10 +37,10 @@ Use `svar --fix script.svar` to preview corrections and suggestions, with the so
 
 | Form | Execution rule | Repair |
 |---|---|---|
-| `@strict step = py(...)` | Python already reports a nonzero exit as failure. Shell strict mode applies to sh and wsl. | Remove the redundant mark. |
+| `@strict step = py(...)` | Python already reads a nonzero exit as not passing. Shell strict mode applies to sh and wsl. | Remove the redundant mark. |
 | `!\| undo = sh(...)` | A rescue requires a named receiver. Only its `err` enables the handler. | Bind this incomplete form to the immediately preceding named step using `!.`. No input is piped. |
 | `check = writeStep.sh(...)` | A dot waits for completion in any state. A success guard waits for `ok`. | Preview `?.` when the receiver may have side effects. Auto retains the original edge. |
-| `check = writeStep?.sh(...)` followed by `undo = check!.sh(...)` | Failure of the write skips the check. A skipped check never triggers its rescue. | Preview attaching the rescue to the earlier operation. Review which failure the handler should cover. |
+| `check = writeStep?.sh(...)` followed by `undo = check!.sh(...)` | If the write does not pass, the check is skipped. A skipped check never triggers its rescue. | Preview attaching the rescue to the earlier operation. Review which step not passing the handler should cover. |
 
 The left of the last `|` (`pipe_known`; under Auto in 0.22.0, in every run since 0.23.0. The exit codes are computed results; reading them as `ok`, `err` or `unknown` is a deterministic machine reading that the language defines as its semantics. It belongs to the language itself, not to Auto, which repairs syntax toward what a writer meant). When an `sh` line exits 0 but a command on the left of the last pipeline it ran does not, Svar names that command from the script text and applies its exit contract, unless that name was a shell function or an alias when the line ended (the EXIT trap records `declare -F` and `alias -p`, so a function named `grep` is not read as grep). Lines with a success condition (`@strict`, `@expect`, `@reject`, `@verify`) are still judged by that condition.
 
@@ -436,7 +436,7 @@ Every run leaves its work directory (`summary.work`). `svar --again WORK script`
 | `@serve` | Started every time |
 | `svar` | Runs every time; the child gets the earlier expansion with `--again` and decides line by line. If a line above that may have side effects ran again, the child keeps its earlier results as `unknown` (`stale_after` names that line) |
 
-An err result can still have partial side effects. Review failed steps before using --again, which reruns them.
+An err result can still have partial side effects. Review the steps that did not pass before using --again, which reruns them.
 
 Changes in environment variables or external resources are not automatically tracked. Use @verify or a fresh run when these determine validity.
 
@@ -872,6 +872,7 @@ This is a design interpretation. A shell call may already have changed files or 
 | 0.22.0 | Two Auto repairs, both from the ways the author's agent (Fio) stumbled in 98 runs after Auto became the default, while Auto repaired nothing: 3 scripts with a backslash in a string never ran, and 6 lines reported a failure on the left of a pipe only as `unknown` or a note. `literal_backslash` spells an unknown escape `\X` as `\\X`, so the command receives `\X` (the double-quoted shell rule). `pipe_known` names the command on the left of the last `|` from the script text and applies its exit contract; when the name cannot be read it does not guess and the line stays `unknown`. Several `--fix` edits on one line land in the right place whatever their order, and Auto no longer stops a run when a column cannot be mapped (it reports only line numbers). By the author's decision Auto is no longer the default: `--auto` or `SVAR_AUTO=1` turns it on, because while it was the default almost no run needed a repair |
 | 0.23.0 | Strings read the way a double-quoted shell word does. The escapes are `\"` `\\` `\n` `\t` `\uXXXX`; any other backslash stays as written (0.22.0 refused the script for `\|`, and turned `\f` `\b` `\r` `\/` into a form feed, a backspace, a carriage return and a slash, so `C:\fio` silently became `C:` and a form feed). The author asked whether this was a bug of the parser rather than of Auto, and to sweep the ASCII table: all 128 characters, raw and after a backslash, are now a test (`tests/ascii.sh`). The sweep also found that a NUL byte in a script vanished silently and joined its neighbors; such a script is now refused. Auto's `literal_backslash` rule is gone, as the parser keeps the backslash itself. `pipe_known` moved from Auto into every run: the author pointed out that it is a machine reading, not a repair, and asked to keep semantics (how the language reads a computed result, which can be formalized) apart from the computed results themselves (exit codes); and with Auto opt-in the same run had a different state with and without `--auto`. The script text alone could be fooled by a function named `grep`, so the EXIT trap now records the functions and aliases at exit and such a name stays `unknown`. |
 | 0.23.1 | Words only. The reply and the notes say a line "did not pass" instead of "failed" (Japanese: 通らなかった instead of 失敗した), in both languages. The author pointed out that "failed" makes an agent shrink, when usually a check or a compile simply did not pass. The state name `err`, the `said` keys and the exit codes do not change, so programs that read the JSON are not affected. |
+| 0.23.2 | Words only, the rest of 0.23.1. The help text for the exit codes, the two Auto notes, the English messages that still said "failed", and both READMEs now say a step "did not pass". The author: an error or a nonzero exit is not a failure, it is a step toward passing. The state name `err`, the `said` keys and the exit codes do not change. |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License
