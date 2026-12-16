@@ -266,8 +266,8 @@ for flag in --auto --no-auto ''; do
   [[ $rc == 1 ]] || fail "${flag:-default} pipe_known exit $rc"
   no_repair actual
   [[ $(state_of none) == '"state":"ok"' ]] && grep -F '"name":"none"' actual | grep -Fq 'grep (exit 1) answered' || fail "${flag:-default} grep with no match is an answer"
-  [[ $(state_of missing) == '"state":"err"' ]] && grep -F '"name":"missing"' actual | grep -Fq 'grep (exit 2) failed' || fail "${flag:-default} grep exit 2 is a failure"
-  [[ $(state_of crash) == '"state":"err"' ]] && grep -F '"name":"crash"' actual | grep -Fq 'sh (exit 3) failed' || fail "${flag:-default} a failed command on the left"
+  [[ $(state_of missing) == '"state":"err"' ]] && grep -F '"name":"missing"' actual | grep -Fq 'grep (exit 2) did not pass' || fail "${flag:-default} grep exit 2 is a failure"
+  [[ $(state_of crash) == '"state":"err"' ]] && grep -F '"name":"crash"' actual | grep -Fq 'sh (exit 3) did not pass' || fail "${flag:-default} a failed command on the left"
   for k in listing dynamic closed quoted fooled aliased; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "${flag:-default} $k must stay unknown"; done
   [[ $(state_of reader) == '"state":"ok"' ]] || fail "${flag:-default} Broken pipe means the reader closed"
   grep -F '"name":"listing"' actual | grep -Fq 'exited 2' || fail "${flag:-default} unknown keeps its note"

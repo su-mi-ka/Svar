@@ -69,7 +69,7 @@ bad = sh("exit 7")
 @verify(sh("false")) sent = sh("true")
 END
 E
-ok expand_failed '((RC == 1)) && field run "\"state\":\"err\"" && field run "3 行のうち 1 行が失敗" && field run/bad "\"code\":7" && has "失敗した: run/bad、run"'
+ok expand_failed '((RC == 1)) && field run "\"state\":\"err\"" && field run "3 行のうち 1 行が通らなかった" && field run/bad "\"code\":7" && has "通らなかった: run/bad、run"'
 ok expand_failed_counts 'field run "\"ok\":1,\"err\":1,\"unknown\":1"'
 run x_unk <<'E'
 As t, plz.

@@ -33,7 +33,7 @@ skipped = failed?.sh("true")
 SVAR
 OUT=$(SVAR_LANG=en bash "$SVAR" "$T/english.svar"); RC=$?
 ok lang_en_states '((RC == 1)) && field 成功 "\"out\":\"そのまま\"" && field failed "\"state\":\"err\"" && field failed "\"code\":9" && field sent "\"state\":\"unknown\"" && field skipped "\"state\":\"skipped\""'
-ok lang_en_reply 'has "Completed: 成功" && has "Failed: failed" && has "Sent, effect unconfirmed: sent" && has "Skipped: skipped"'
+ok lang_en_reply 'has "Completed: 成功" && has "Did not pass: failed" && has "Sent, effect unconfirmed: sent" && has "Skipped: skipped"'
 ok lang_en_effect 'field 成功 "\"effect\":\"read only\"" && field failed "\"effect\":\"may have side effects\""'
 ok lang_en_note 'field failed "\"note\":\"exit code 9\"" && field sent "@verify"'
 OUT=$(SVAR_LANG=en bash "$SVAR" --plan "$T/english.svar")
@@ -724,10 +724,10 @@ SH
 雑 = sh("echo note >&2")
 E
 # 0.23.0: 件 は grep が終了 2（読めないファイル）で落ちた | の左。grep の決まりで失敗と判じ、左の札で名指す（標準エラーの札ではない）
-ok reply_noisy_named '((RC == 1)) && field 件 "\"state\":\"err\"" && field 件 "最後の | の左の grep（終了 2）が失敗した" && has "できたと言える: 静、条、厳" && has "終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: 雑"'
+ok reply_noisy_named '((RC == 1)) && field 件 "\"state\":\"err\"" && field 件 "最後の | の左の grep（終了 2）が通らなかった" && has "できたと言える: 静、条、厳" && has "終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: 雑"'
 # 0.23.0: Auto を入れても同じ（構文の直しではないので、旗で状態を変えない）
 OUT=$(bash "$SVAR" --auto "$T/noisy.svar" 2>&1); RC=$?
-ok pipe_known_grep_error '((RC == 1)) && field 件 "\"state\":\"err\"" && field 件 "最後の | の左の grep（終了 2）が失敗した"'
+ok pipe_known_grep_error '((RC == 1)) && field 件 "\"state\":\"err\"" && field 件 "最後の | の左の grep（終了 2）が通らなかった"'
 
 # --- |*: 受け手の出力の一行ごとに、同じ命令を並列で走らせる。項目は環境変数と標準入力で渡す ---
 run each --in "$T/site" <<'E'
@@ -1300,7 +1300,7 @@ m = sh("exit 3")
 @undo back = m!.sh("echo restored")
 E
 OUT=$(SVAR_LANG=en bash "$SVAR" "$T/undo18.svar"); RC=$?
-ok undo18_fails '((RC == 1)) && has "\"summary\":{\"state\":\"err\"" && has "\"undone\":[\"m\"]" && has "Failed and undone: m" && field back "\"state\":\"ok\""'
+ok undo18_fails '((RC == 1)) && has "\"summary\":{\"state\":\"err\"" && has "\"undone\":[\"m\"]" && has "Did not pass, so undone: m" && field back "\"state\":\"ok\""'
 OUT=$(bash "$SVAR" --plan "$T/undo18.svar"); RC=$?
 ok undo18_plan '((RC == 0)) && has "\"undo\":true"'
 printf 'As t, plz.\n@undo m = sh("true")\n' >"$T/undo18b.svar"

@@ -19,8 +19,8 @@ E
 ok rescue_runs '((RC == 0)) && field r "\"out\":\"got 3 boom\"" && field r "\"state\":\"ok\""'
 ok rescue_pipe_err 'field p "\"out\":\"boom\""'
 ok rescue_spaced 'field q "\"out\":\"spaced\""'
-ok rescue_keeps_failure 'field a "\"state\":\"err\"" && has "\"a\":\"err\"" && has "失敗したが、拾い直した: a（「r」が拾い直した）" && ! has "失敗した: a"'
-ok rescue_not_failed 'field n "\"state\":\"skipped\"" && field n "拾い直さなかった: 「b」は失敗していない"'
+ok rescue_keeps_failure 'field a "\"state\":\"err\"" && has "\"a\":\"err\"" && has "通らなかったが、拾い直した: a（「r」が拾い直した）" && ! has "通らなかった: a"'
+ok rescue_not_failed 'field n "\"state\":\"skipped\"" && field n "拾い直さなかった: 「b」は通っている"'
 run c_rescue_unknown <<'E'
 As t, plz.
 @verify(sh("false"))
@@ -33,7 +33,7 @@ As t, plz.
 a2 = sh("exit 2")
 r2 = a2!.sh("exit 5")
 E
-ok rescue_also_fails '((RC == 1)) && has "失敗した: a2、r2" && ! has "拾い直した:"'
+ok rescue_also_fails '((RC == 1)) && has "通らなかった: a2、r2" && ! has "拾い直した:"'
 OUT=$(bash "$SVAR" --plan "$T/c_rescue.svar"); RC=$?
 ok rescue_plan '((RC == 0)) && has "\"name\":\"r\",\"call\":\"sh\",\"wave\":1,\"waits\":[\"a\"],\"effect\":\"外へ効くかもしれない\",\"rescue\":true"'
 
@@ -122,7 +122,7 @@ a = sh("exit 2")
 r = a!.sh("true")
 END
 E
-ok expand_rescued '((RC == 0)) && field run "\"rescued\":1" && field run "\"state\":\"ok\"" && has "失敗したが、拾い直した: run/a（「run/r」が拾い直した）"'
+ok expand_rescued '((RC == 0)) && field run "\"rescued\":1" && field run "\"state\":\"ok\"" && has "通らなかったが、拾い直した: run/a（「run/r」が拾い直した）"'
 
 # --- 0.15.0: 組の write も @expect・@reject を通す（控える時）。通らなければ組は一つも書かない ---
 run c_tx_expect <<'E'
@@ -198,7 +198,7 @@ true
 END
 E
 # 0.16.0: 左が落ちた最後の | は unknown（返事の文も別）。罠で読めなかった | は、今までどおり形で名指す
-ok reply_piped_named '((RC == 3)) && field hidden "\"state\":\"unknown\"" && has "できたと言える: seen、strict、ex、alt" && has "| の左の失敗はこの行の状態に出ない" && has "でもよい）: multi、blk" && has "hidden（左が終了 1）"'
+ok reply_piped_named '((RC == 3)) && field hidden "\"state\":\"unknown\"" && has "できたと言える: seen、strict、ex、alt" && has "| の左が通らなくても、この行の状態には出ない" && has "でもよい）: multi、blk" && has "hidden（左が終了 1）"'
 
 # --- 0.16.0: sh の行は BASH_ENV の EXIT の罠で、最後の | の終了コードを読む。終了 0 でも左が落ちていれば ok と言わない ---
 run c_pipe_left --no-auto <<'E'
@@ -227,7 +227,7 @@ two = sh("cd . && false | cat")
 sig = sh("seq 1 200000 | head -1")
 fine = sh("echo ok | tail -1")
 E
-ok "pipe_known_failed${flag}" '((RC == 1)) && field gone "\"state\":\"err\"" && field gone "最後の | の左の false（終了 1）が失敗した" && field two "\"state\":\"err\"" && field two "最後の | の左の false（終了 1）が失敗した" && has "失敗した: gone、two"'
+ok "pipe_known_failed${flag}" '((RC == 1)) && field gone "\"state\":\"err\"" && field gone "最後の | の左の false（終了 1）が通らなかった" && field two "\"state\":\"err\"" && field two "最後の | の左の false（終了 1）が通らなかった" && has "通らなかった: gone、two"'
 ok "pipe_known_rest${flag}" 'field sig "\"state\":\"ok\"" && has "できたと言える: sig、fine"'
 done
 printf 'FROMENV=from-user-env\n' >"$T/compose/uenv.sh"   # export しない（svar 自身が読んだ値は子へ渡らない）
