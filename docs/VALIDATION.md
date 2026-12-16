@@ -1,3 +1,19 @@
+# tests/mutate.sh in parallel (after 0.24.0; the interpreter is unchanged)
+
+The interpreter is the same as 0.24.0 (`bin/svar` SHA-256 `51c9ce8e3edeed67e960c7fa54c747ee7ffbc79c8ea8870c4c72fd27ddd76565`). Only the mutation runner changed:
+
+- The mutations run in parallel, one worker per CPU (`SVAR_MUT_JOBS`, default `getconf _NPROCESSORS_ONLN`). A worker takes the next mutation when it is done, so one slow mutation does not hold a fixed share of the list. The focused sections are checked on the unmodified interpreter, once each, before any mutation that uses them runs. Each mutation writes only its own result file; the results are printed in the inventory order.
+- A mutation listed as surviving on this host (Windows `no_link` and `hello_no_sudo`, the root-only `hello_*` and `sub_human_all_lines` when not root, the Linux list) is applied but not run against the fences; it is printed as `飛ばした`. Before, each of these ran the whole suite only to come out green. `SVAR_MUT_CONFIRM_GREEN=1` runs them.
+- Mutations that run a whole suite (`fix_*`, `law_*`, `pl_*`, `serve_orphan`) start first, because a long job left to the end runs almost alone. The mutations whose fences measure time (`term_leaves_lines`, `timeout_no_kill`, `after_chunk_early`, `expand_timeout_err`) run one at a time after the parallel ones, and a section that did not pass under load is checked again alone: in a first parallel run of twelve workers, the section of `term_leaves_lines` did not pass even on the unmodified interpreter, the mutation fell back to the whole suite, and the suite reached its 1800-second limit.
+- `clip_head` is now focused on `lang_en_clip`, the section that turns it red; its old tag missed, and it fell back to the whole suite.
+
+Measured on 2026-12-17, the full inventory of 227, Windows and WSL at the same time on one machine (12 logical CPUs):
+
+- Windows Git Bash 5.3.15: 222 red, 5 skipped, 0 green, 0 not applied, 2690 seconds. One at a time, in the 0.24.0 run, the same inventory had taken about 80 minutes. Process creation in Git Bash is the limit: the CPU stayed near half load.
+- WSL Bash 5.3.9: 212 red, 15 skipped, 0 green, 0 not applied, 106 seconds. One at a time, in the 0.24.0 run, the first 136 mutations had taken 20 minutes.
+
+The red and skipped names are the same as the detected and permitted-survivor names of the 0.24.0 run below.
+
 # Svar 0.24.0 validation
 
 Completed 2026-12-17. Interpreter SHA-256: `51c9ce8e3edeed67e960c7fa54c747ee7ffbc79c8ea8870c4c72fd27ddd76565`.

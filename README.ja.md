@@ -620,6 +620,8 @@ bash tests/langs.sh
 bash tests/mutate.sh
 ```
 
+`tests/mutate.sh` は壊した写しを CPU の数だけ並べて走らせ、手が空いた本が次の写しを取ります。結果は一覧の順に出ます。一本ずつにするのは `SVAR_MUT_JOBS=1`、選ぶのは `SVAR_MUT` です。この機体では緑が正しいと書いてある壊し方は、壊せるかだけを確かめて柵は走らせません（`飛ばした`。`SVAR_MUT_CONFIRM_GREEN=1` で走らせます）。時間を測る柵に頼る四つ（`term_leaves_lines`・`timeout_no_kill`・`after_chunk_early`・`expand_timeout_err`）は、並べた物が全部終わってから一本ずつ走らせます。
+
 他のコピーは `SVAR=/path/to/bin/svar` で試せます。Windowsでは本物のPowerShell・Python・NodeからMSYSへ渡す検査もあります。飛ばした検査と理由は結果に出ます。過去版の測定条件も参照できます。[過去版の検証記録](docs/VALIDATION.md)
 
 **0.24.0の測定**　主検査はWindows Git Bashが418件合格・3件対象外、WSLが355件合格・0件対象外。法則と各言語の検査はWindowsが32件・87件、WSLが32件・89件合格です。404本の記術を両環境で比較しました。各環境227件の変異のうち、Windowsで222件、WSLで212件を検出しました。実パスワードが必要な手動検査（`tests/hello-sudo.sh`）は未実施です。

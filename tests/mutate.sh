@@ -4,6 +4,8 @@
 #   bash tests/mutate.sh            # 全部
 #   SVAR_MUT="no_pure no_in" bash tests/mutate.sh   # 選んだ物だけ
 #   SVAR_MUT_FOCUS=0 bash tests/mutate.sh           # 対象節を先に走らせず、従来の検査を直接実行
+#   SVAR_MUT_JOBS=1 bash tests/mutate.sh            # 一本ずつ（既定は CPU の数だけ並べる）
+#   SVAR_MUT_CONFIRM_GREEN=1 bash tests/mutate.sh   # この機体で緑が正しい壊し方も、全部の柵を走らせて確かめる
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 M=$(mktemp -d "${TMPDIR:-/tmp}/svarmut.XXXXXX")
@@ -488,7 +490,19 @@ ALL='term_leaves_lines fix_default_off fix_default_on fix_ignore_env fix_auto_pl
 for k in "${!WHY[@]}"; do
   [[ " $ALL " == *" $k "* ]] || { printf 'Mutation missing from ALL: %s\n' "$k" >&2; exit 1; }
 done
-red=0 green=0 miss=0 MISSED=() GREEN=()
+red=0 green=0 miss=0 skip=0 MISSED=() GREEN=() SKIPPED=()
+# この機体では緑が正しい壊し方（赤にならない線）。全部の柵を走らせても緑が出るだけなので、
+# 壊せるか（置き換えが当たるか）だけを確かめて、柵は走らせない。SVAR_MUT_CONFIRM_GREEN=1 で走らせる。
+green_here() {
+  # 端末のある root の柵でだけ赤になる壊し方（root でない機体では緑が正しい）/ red only under the root terminal checks
+  if ((EUID != 0)); then case $1 in sub_human_all_lines|hello_up_rename|hello_up_no_record) return 0 ;; esac; fi
+  case "${OSTYPE:-}:$1" in
+    msys*:no_link|cygwin*:no_link|msys*:hello_no_sudo|cygwin*:hello_no_sudo) return 0 ;;
+    # notice_loud: WSL の timeout は KILL で自分ごと落ちないので、知らせはもともと出ない（緑が正しい）
+    linux*:wsl_argv|linux*:notice_loud|linux*:native_noconv|linux*:space_class|linux*:no_edge|linux*:no_native|linux*:no_hop|linux*:path_raw|linux*:clip_units|linux*:arr_copy|linux*:wpath_c|linux*:pl_cmd_no_wrap) return 0 ;;
+  esac
+  return 1
+}
 printf 'Mutation evidence: %s\n' "$M"
 
 # Try the relevant original regression first. A passing selection proves nothing
@@ -504,7 +518,8 @@ focus_section() {
     esc_*|nul_ignored) tag=ascii_strings ;;
     sh_argv|no_strict) tag=strict_pipefail ;;
     wsl_argv) tag=wsl_len40000 ;;
-    no_deps|clip_head) tag=truncation_full_passed ;;
+    no_deps) tag=truncation_full_passed ;;
+    clip_head) tag=lang_en_clip ;;
     space_class) tag=example_rc ;;
     no_expect|no_verify|no_guard|no_parallel|timeout_ok|notice_loud|anno_*) tag=expect_mismatch_err ;;
     no_len|no_split|no_sha) tag=c_runs ;;
@@ -594,49 +609,124 @@ run_selection() {
     bash -c 'source "$1"' "$HERE/tests/test.sh" "$script" >"$output" 2>&1
 }
 
-for k in ${SVAR_MUT:-$ALL}; do
-  mut "$k" || { ((miss++)); MISSED+=("$k"); continue; }
+suite_of() { # その壊し方を見張る柵
+  local s=${SVAR_MUT_SUITE:-$HERE/tests/test.sh}
+  [[ $1 == serve_orphan ]] && s=$HERE/tests/service-cleanup.sh
+  [[ $1 == fix_* ]] && s=$HERE/tests/fix.sh
+  [[ $1 == law_* ]] && s=$HERE/tests/laws.sh
+  [[ $1 == pl_* ]] && s=$HERE/tests/langs.sh
+  printf '%s' "$s"
+}
+
+# 対象節を先に走らせる壊し方なら「節の名 unit tag」を出す。走らせない壊し方なら 1。
+section_of() {
+  local suite; suite=$(suite_of "$1")
+  [[ $suite == "$HERE/tests/test.sh" && -z ${SVAR_MUT_SUITE:-} && ${SVAR_MUT_FOCUS:-1} == 1 ]] || return 1
+  focus_section "$1" || return 1
+  printf '%s %s %s\n' "$unit-${tag:-all}" "$unit" "$tag"
+}
+
+# 節を壊す前の本物で走らせ、緑なら使う（$M/usable-<節> に 1 か 0）。節ごとに一度だけ。
+check_section() {
+  local key=$1; unit=$2 tag=$3
+  if write_selection "$M/section-$key.sh" && run_selection "$HERE/bin/svar" "$M/section-$key.sh" "$M/base-$key.log"; then
+    printf 1 >"$M/usable-$key"
+  else
+    printf 0 >"$M/usable-$key"
+  fi
+}
+
+# 一つの壊し方を走らせ、結果を $M/<名>.res に三行で書く（種類・中身・書き添え）。
+# 書くのは自分の名前の物だけなので、並べて走らせても互いの物を読まない。
+one() {
+  local k=$1 log suite rc=2 key line note=
+  if ! mut "$k"; then printf 'nomut\n\n\n' >"$M/$k.res"; return; fi
+  if [[ ${SVAR_MUT_CONFIRM_GREEN:-0} != 1 ]] && green_here "$k"; then printf 'skip\n\n\n' >"$M/$k.res"; return; fi
   log=$M/$k.log
-  suite=${SVAR_MUT_SUITE:-$HERE/tests/test.sh}; [[ $k == serve_orphan ]] && suite=$HERE/tests/service-cleanup.sh
-  [[ $k == fix_* ]] && suite=$HERE/tests/fix.sh
-  [[ $k == law_* ]] && suite=$HERE/tests/laws.sh
-  [[ $k == pl_* ]] && suite=$HERE/tests/langs.sh
-  rc=2
-  if [[ $suite == "$HERE/tests/test.sh" && -z ${SVAR_MUT_SUITE:-} && ${SVAR_MUT_FOCUS:-1} == 1 ]] && focus_section "$k"; then
-    key=$unit-${tag:-all}; script=$M/section-$key.sh
-    if [[ -z ${usable[$key]+x} ]]; then
-      usable[$key]=0
-      if write_selection "$script" && run_selection "$HERE/bin/svar" "$script" "$M/base-$key.log"; then usable[$key]=1; fi
-    fi
-    if ((usable[$key])); then run_selection "$M/$k" "$script" "$log"; rc=$?; fi
+  suite=$(suite_of "$k")
+  if line=$(section_of "$k"); then
+    read -r key unit tag <<<"$line"
+    [[ -f $M/usable-$key ]] || check_section "$key" "$unit" "$tag"
+    if [[ $(<"$M/usable-$key") == 1 ]]; then run_selection "$M/$k" "$M/section-$key.sh" "$log"; rc=$?; fi
   fi
   if ! { ((rc == 1)) && grep -q '^落ちた:' "$log"; }; then
     if [[ -e $log ]]; then
       mv "$log" "$M/$k.focus.log"
-      printf 'Full suite %s (%s)\n' "$k" "${suite##*/}"
+      note="Full suite $k (${suite##*/})"
     fi
     SVAR_FAIL_FAST=1 SVAR=$M/$k timeout "${SVAR_MUT_TIMEOUT:-1800}" bash "$suite" >"$log" 2>&1; rc=$?
   fi
   if ((rc == 1)) && grep -q '^落ちた:' "$log"; then
-    ((red++)); printf '赤 %s — %s\n' "$k" "$(grep -m1 '^落ちた:' "$log")"
+    printf 'red\n%s\n%s\n' "$(grep -m1 '^落ちた:' "$log")" "$note" >"$M/$k.res"
   elif ((rc == 0)); then
-    ((green++)); GREEN+=("$k"); printf '緑 %s\n' "$k"
+    printf 'green\n\n%s\n' "$note" >"$M/$k.res"
   else
-    ((miss++)); MISSED+=("$k"); printf '検査不成立 %s exit=%s log=%s\n' "$k" "$rc" "$log"
+    printf 'miss\nexit=%s log=%s\n%s\n' "$rc" "$log" "$note" >"$M/$k.res"
   fi
+}
+
+read -r -a LIST <<<"${SVAR_MUT:-$ALL}"
+JOBS=${SVAR_MUT_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 1)}
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || { printf 'SVAR_MUT_JOBS must be a positive integer: %s\n' "$JOBS" >&2; exit 2; }
+printf 'Jobs: %s\n' "$JOBS"
+throttle() { while (($(jobs -rp | wc -l) >= JOBS)); do wait -n; done; }
+if ((JOBS > 1)); then
+  # 節を使わない壊し方（fix・laws・langs などの柵を丸ごと回す長い物）を先に起こす。長い物を後ろに残すと、
+  # 最後に数本だけが走る時間が延びる。節を使う物は、節を全部確かめてから並べる（同じ節を二つの手が同時に書かない）。
+  # Long mutations (whole suites, no section) start first; the sectioned ones wait only for the section checks.
+  # 時間を測る柵に頼る壊し方は、並べた負荷で揺れる（十二本の中では term181 の節が壊す前の本物でも通らなかった）。
+  # 並べた物が全部終わってから、一本ずつ走らせる（svar の @hold(*) と同じ考え）。
+  # Mutations whose fences measure time run alone, after the parallel ones (as @hold(*) does in svar).
+  ALONE=" term_leaves_lines timeout_no_kill after_chunk_early expand_timeout_err "
+  declare -A seen
+  LATER=() SPIDS=() LAST=()
+  for k in "${LIST[@]}"; do
+    if [[ $ALONE == *" $k "* ]]; then LAST+=("$k")
+    elif line=$(section_of "$k"); then LATER+=("$k")
+    else throttle; one "$k" &
+    fi
+  done
+  for k in "${LATER[@]}"; do
+    [[ ${SVAR_MUT_CONFIRM_GREEN:-0} != 1 ]] && green_here "$k" && continue
+    read -r key u t <<<"$(section_of "$k")"
+    [[ -n ${seen[$key]+x} ]] && continue
+    seen[$key]=1
+    throttle; check_section "$key" "$u" "$t" & SPIDS+=($!)
+  done
+  ((${#SPIDS[@]})) && wait "${SPIDS[@]}"
+  for k in "${LATER[@]}"; do throttle; one "$k" & done
+  wait
+  for k in "${LAST[@]}"; do
+    # 負荷の中で確かめて通らなかった節は、一本の時にもう一度確かめる / recheck a section that failed under load
+    if line=$(section_of "$k"); then
+      read -r key _ <<<"$line"
+      [[ $(cat "$M/usable-$key" 2>/dev/null) == 1 ]] || rm -f "$M/usable-$key"
+    fi
+    one "$k"
+  done
+else
+  for k in "${LIST[@]}"; do one "$k"; done
+fi
+
+# 結果は書いた順（一覧の順）に読む。並べても出る文の順は変わらない。
+for k in "${LIST[@]}"; do
+  kind=lost what= note=
+  if [[ -f $M/$k.res ]]; then { IFS= read -r kind; IFS= read -r what; IFS= read -r note; } <"$M/$k.res"; fi
+  [[ -n $note ]] && printf '%s\n' "$note"
+  case $kind in
+    red) ((red++)); printf '赤 %s — %s\n' "$k" "$what" ;;
+    green) ((green++)); GREEN+=("$k"); printf '緑 %s\n' "$k" ;;
+    skip) ((skip++)); SKIPPED+=("$k"); printf '飛ばした %s（この機体では緑が正しい）\n' "$k" ;;
+    nomut) ((miss++)); MISSED+=("$k") ;;
+    *) ((miss++)); MISSED+=("$k"); printf '検査不成立 %s %s\n' "$k" "${what:-result=$kind}" ;;
+  esac
 done
 printf '\n壊した %s 通りのうち 赤 %s / 緑 %s / 壊せなかった %s（%s）\n' "$((red + green + miss))" "$red" "$green" "$miss" "$(bash --version | head -1)"
 ((green)) && printf '緑: %s\n' "${GREEN[*]}"
+((skip)) && printf '飛ばした %s（この機体では緑が正しいので柵を走らせていない）: %s\n' "$skip" "${SKIPPED[*]}"
 unexpected=0
 for k in "${GREEN[@]}"; do
-  # 端末のある root の柵でだけ赤になる壊し方（root でない機体では緑が正しい）/ red only under the root terminal checks
-  if ((EUID != 0)); then case $k in sub_human_all_lines|hello_up_rename|hello_up_no_record) continue ;; esac; fi
-  case "${OSTYPE:-}:$k" in
-    msys*:no_link|cygwin*:no_link|msys*:hello_no_sudo|cygwin*:hello_no_sudo) ;;
-    # notice_loud: WSL の timeout は KILL で自分ごと落ちないので、知らせはもともと出ない（緑が正しい）
-    linux*:wsl_argv|linux*:notice_loud|linux*:native_noconv|linux*:space_class|linux*:no_edge|linux*:no_native|linux*:no_hop|linux*:path_raw|linux*:clip_units|linux*:arr_copy|linux*:wpath_c|linux*:pl_cmd_no_wrap) ;;
-    *) printf 'UNEXPECTED SURVIVOR %s\n' "$k"; unexpected=1 ;;
-  esac
+  green_here "$k" || { printf 'UNEXPECTED SURVIVOR %s\n' "$k"; unexpected=1; }
 done
 ((unexpected == 0)) || exit 1
 ((miss == 0)) || { printf '壊せなかった: %s\n' "${MISSED[*]}"; exit 1; }

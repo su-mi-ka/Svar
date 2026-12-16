@@ -915,6 +915,7 @@ bash tests/mutate.sh      # break bin/svar one place at a time; every break has 
 - `SVAR=/other/copy bash tests/test.sh` tests another copy.
 - On Windows the fences also cross the real boundary (a native parent starting MSYS bash); the parents are in `tests/native/`. `SVAR_TEST_NATIVE=0` skips them, `SVAR_TEST_WSL=0` skips the WSL fences.
 - What was skipped, and why, is printed after the last line.
+- `tests/mutate.sh` runs the mutations in parallel, one worker per CPU; a worker takes the next mutation when it is done, and the results are printed in the order of the inventory. `SVAR_MUT_JOBS=1` runs them one at a time, `SVAR_MUT` selects a subset. A mutation that the script lists as surviving on this host is only applied, not run against the fences (`飛ばした`); `SVAR_MUT_CONFIRM_GREEN=1` runs the fences for those too. The mutations whose fences measure time (`term_leaves_lines`, `timeout_no_kill`, `after_chunk_early`, `expand_timeout_err`) run alone, after the parallel ones.
 
 Earlier releases' commands, counts and platform-specific skips are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 
