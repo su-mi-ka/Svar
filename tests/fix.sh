@@ -257,6 +257,7 @@ dynamic = sh("x=false; $x | cat")
 closed = sh("sh -c 'echo a; exit 4' | head -1")
 reader = sh("sh -c 'echo x; echo Broken pipe >&2; exit 1' | cat")
 quoted = sh("sh -c 'echo \"a|b\"; exit 3' | cat")
+two = sh("true | cat; sh -c 'exit 3' | cat")
 fooled = sh("grep() { rm -f victim; return 1; }; touch victim; grep x | wc -l")
 aliased = sh("shopt -s expand_aliases; alias grep=false\ngrep x | wc -l")
 SVAR
@@ -268,7 +269,10 @@ for flag in --auto --no-auto ''; do
   [[ $(state_of none) == '"state":"ok"' ]] && grep -F '"name":"none"' actual | grep -Fq 'grep (exit 1) answered' || fail "${flag:-default} grep with no match is an answer"
   [[ $(state_of missing) == '"state":"err"' ]] && grep -F '"name":"missing"' actual | grep -Fq 'grep (exit 2) did not pass' || fail "${flag:-default} grep exit 2 is a failure"
   [[ $(state_of crash) == '"state":"err"' ]] && grep -F '"name":"crash"' actual | grep -Fq 'sh (exit 3) did not pass' || fail "${flag:-default} a failed command on the left"
-  for k in listing dynamic closed quoted fooled aliased; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "${flag:-default} $k must stay unknown"; done
+  # 0.24.0: pipelines are counted, not | characters. A | inside quotes no longer hides the command on the left;
+  # a script with two pipelines still does (which one ran last is not read from the text).
+  [[ $(state_of quoted) == '"state":"err"' ]] && grep -F '"name":"quoted"' actual | grep -Fq 'sh (exit 3) did not pass' || fail "${flag:-default} a | inside quotes is not a pipeline: the command on the left is still read"
+  for k in listing dynamic closed two fooled aliased; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "${flag:-default} $k must stay unknown"; done
   [[ $(state_of reader) == '"state":"ok"' ]] || fail "${flag:-default} Broken pipe means the reader closed"
   grep -F '"name":"listing"' actual | grep -Fq 'exited 2' || fail "${flag:-default} unknown keeps its note"
   grep -F '"name":"fooled"' actual | grep -Fq 'exited 1' || fail "${flag:-default} a function named grep keeps the unknown note"

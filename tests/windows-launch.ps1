@@ -36,9 +36,12 @@ END
     if ($LASTEXITCODE -ne 2) { throw 'invalid input did not return 2' }
     $repaired = "As test, plz.`n@strict a = py <<'END'`nprint(42)`nEND`n"
     $preview = $repaired | & $exe --fix -
-    if ($LASTEXITCODE -ne 0 -or !($preview -match '"plan"')) { throw 'stdin or repair plan failed' }
+    $previewExit = $LASTEXITCODE
+    if ($previewExit -ne 0 -or !($preview -match '"plan"')) {
+        throw ("stdin or repair plan failed (exit {0}): {1}" -f $previewExit, ($preview -join [Environment]::NewLine))
+    }
     $recovery = "As test, plz.`nstep = sh(`"exit 1`")`n!| undo = sh(`"printf recovered`")`n"
-    $records = $recovery | & $exe -
+    $records = $recovery | & $exe --auto -
     if ($LASTEXITCODE -ne 0) { throw 'native stdin recovery failed' }
     $records = @($records | ForEach-Object { ConvertFrom-Json -InputObject $_ })
     $changes = @($records[0].repair.changes)

@@ -211,13 +211,15 @@ leak = sh("echo \"[${BASH_ENV-}][${SVAR_PIPE_OUT-}][${SVAR_USER_BASH_ENV-}]\"")
 nest = sh("bash -c 'false | cat'; echo done")
 lastok = sh("false | cat; true")
 endcat = sh("echo a; echo b | cat")
-sigq = sh("echo '|' >/dev/null; seq 1 200000 | head -1")
+sigq = sh("true | cat; seq 1 200000 | head -1")
+quo = sh("echo '|' >/dev/null; seq 1 200000 | head -1")
 E
 ok pipe_left_unknown '((RC == 3)) && field gone "\"state\":\"unknown\"" && field gone "最後の | の左が終了 1 で終わった" && field two "\"state\":\"unknown\"" && has "でもよい）: gone（左が終了 1）、two（左が終了 1）"'
-# 0.23.0: 名を読めない左（引用の中の |）でも、SIGPIPE の 141 は通らなかった数に入れない（名を読める左は pipe_known も外すので、こちらで見る）
+# 0.23.0: 名を読めない左でも、SIGPIPE の 141 は通らなかった数に入れない（名を読める左は pipe_known も外すので、こちらで見る）
+# 0.24.0: 引用の中の | は並びではないと読めるようになった（quo は名を読めて「できたと言える」）。名を読めない左は、並びが二つある台本（sigq）で作る
 ok pipe_left_sigpipe 'field sig "\"state\":\"ok\"" && field sig "\"out\":\"1\"" && field sigq "\"state\":\"ok\""'
 ok pipe_left_env_clean 'field leak "\"out\":\"[][][]\"" && field nest "\"state\":\"ok\""'
-ok pipe_left_observed_done 'has "できたと言える: sig、fine、leak、nest、lastok、endcat" && has "でもよい）: sigq"'
+ok pipe_left_observed_done 'has "できたと言える: sig、fine、leak、nest、lastok、endcat、quo" && has "でもよい）: sigq" && field quo "\"state\":\"ok\""'
 # 0.23.0: 名を読める左は、Auto に関わらず命令の決まりで判じる（false は通らない、SIGPIPE は通らなかったことにしない）
 for flag in --auto ''; do
 run c_pipe_known ${flag:+"$flag"} <<'E'

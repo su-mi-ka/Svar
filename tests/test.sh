@@ -24,6 +24,10 @@ ok fix_modes '((RC == 0))'
 # Human messages follow SVAR_LANG; names, JSON fields and status codes stay stable.
 OUT=$(bash "$HERE/tests/messages.sh" "$SVAR" 2>&1); RC=$?
 ok lang_catalog '((RC == 0))'
+# 0.24.0: the arithmetic of rescue and @undo. The laws (tests/laws.sh) and the language table (tests/langs.sh) are suites
+# of their own, like tests/compat.sh: they are run next to this one.
+OUT=$(SVAR="$SVAR" bash "$HERE/tests/rescue-trace.sh" 2>&1); RC=$?
+ok rescue_trace '((RC == 0))'
 cat >"$T/english.svar" <<'SVAR'
 As t, plz.
 成功 = say("そのまま")
@@ -127,24 +131,60 @@ As t, plz.
 @verify(sh("test -s /nonexistent/{_.out}")) 送る = sh("echo x")
 E
 ok verify_unknown '((RC == 3)) && field 送る "\"state\":\"unknown\"" && field 送る "\"verified\":false" && has "送ったまで（効いたかは分からない）: 送る"'
-t0=$EPOCHREALTIME
 run tmo <<'E'
 As t, plz.
 @timeout(1) 待つ = sh("sleep 5")
 E
-t1=$EPOCHREALTIME
-ok timeout_unknown '((RC == 3)) && field 待つ "時間切れ" && (( ${t1%.*} - ${t0%.*} < 4 ))'
-# TERM を無視する子も、@timeout の 1 秒後の KILL で止まる（timeout -k の役目。Windows の sleep は TERM だけで止まるので、
-# 上の柵では -k の有る無しが見えなかった・2026-12-13）
+# Bound the timed step itself. CLI startup and final formatting are outside @timeout.
+tmo_times='"started":([0-9]+[.][0-9]+),"ended":([0-9]+[.][0-9]+)'
+ok timeout_unknown '((RC == 3)) && field 待つ "\"state\":\"unknown\"" && field 待つ "時間切れ" && [[ $(line_of 待つ) =~ $tmo_times ]] && awk -v start="${BASH_REMATCH[1]}" -v end="${BASH_REMATCH[2]}" "BEGIN{exit !(end - start >= 1 && end - start < 4)}"'
+run timeout_child_status <<'E'
+As t, plz.
+@timeout(10) a = sh("echo timeout: diagnostic >&2; exit 124")
+@timeout(10) b = sh("exit 137")
+recover = a!.sh("echo recovered")
+E
+ok timeout_child_exit '((RC == 1)) && field a "\"state\":\"err\"" && field a "\"code\":124" && field a "\"err\":\"timeout: diagnostic\"" && field b "\"state\":\"err\"" && field b "\"code\":137" && field recover "\"out\":\"recovered\""'
+run timeout_missing_exit_record <<'E'
+As t, plz.
+@timeout(10) job = sh("trap - EXIT; exit 137")
+retry = job!.sh("echo wrong")
+E
+ok timeout_uncertain_monitor '((RC == 3)) && field job "\"state\":\"unknown\"" && field retry "\"state\":\"skipped\""'
+run timeout_trapped_status <<'E'
+As t, plz.
+@timeout(1) hit = sh("trap 'exit 124' TERM; echo ready; sleep 5")
+rescue = hit!.sh("echo wrong")
+E
+ok timeout_beats_child_exit '((RC == 3)) && field hit "\"out\":\"ready\"" && field hit "\"state\":\"unknown\"" && field rescue "\"state\":\"skipped\""'
+# TERM を無視するシェルを実際に起こし、準備・KILL の送信・終了を確かめる。
+# 有限の待機 は KILL を外した変異も自力で終了させる。実行にかかった秒数は合否に使わない。
 run tmo_ign <<'E'
 As t, plz.
-@timeout(1) 粘る = sh("trap '' TERM; sleep 8")
+@timeout(2) 粘る = sh <<'SH'
+trap '' TERM
+printf 'ready=%s\n' "$BASHPID"
+limit=$((SECONDS + 30))
+while ((SECONDS < limit)); do sleep 1; done
+echo finished
+SH
 E
-# 0.23.4: 行そのものの started と ended（小数）で測る。svar の起動の重さと、整数の秒への切り捨て（3.6 秒でも 4 と数えた）を入れない
-tmo_dur=-1
-[[ $(line_of 粘る) =~ \"started\":([0-9.]+).*\"ended\":([0-9.]+) ]] && tmo_dur=$(awk -v a="${BASH_REMATCH[1]}" -v b="${BASH_REMATCH[2]}" 'BEGIN { printf "%d", (b - a) * 1000 }')
-ok timeout_kills_term_ignoring_child '((RC == 3)) && field 粘る "時間切れ" && ((tmo_dur >= 0 && tmo_dur < 6000))'
-# 0.23.4: Git Bash の timeout は KILL で子と自分ごと落ちる。その時の bash の「Killed」の知らせ（svar の中身のコードを含む）を
+tmo_line=$(line_of 粘る)
+tmo_pids='"out":"ready=([0-9]+)"'
+tmo_ended=0
+if [[ $tmo_line =~ $tmo_pids ]]; then
+  tmo_ended=1
+  tmo_pid=${BASH_REMATCH[1]}
+  if kill -0 "$tmo_pid" 2>/dev/null; then
+    # 終了直後の zombie はすでに停止している。stat の取得中に消えた時は PID を再確認。
+    tmo_stat=$(cat "/proc/$tmo_pid/stat" 2>/dev/null) || tmo_stat=''
+    if [[ ${tmo_stat##*) } != Z\ * ]] && kill -0 "$tmo_pid" 2>/dev/null; then tmo_ended=0; fi
+  fi
+fi
+tmo_work=''
+[[ $OUT =~ \"work\":\"([^\"]+)\" ]] && tmo_work=${BASH_REMATCH[1]}
+ok timeout_kills_term_ignoring_child '((RC == 3 && tmo_ended == 1)) && field 粘る "\"state\":\"unknown\"" && field 粘る "時間切れ" && [[ -n $tmo_work ]] && grep -q KILL "$tmo_work/0.deadline"'
+# 0.24.1: Git Bash の timeout は KILL で子と自分ごと落ちる。その時の bash の「Killed」の知らせ（svar の中身のコードを含む）を
 # svar の標準エラーへ出さない。知らせは記録の .notice に残る（WSL の timeout は自分では落ちないので、ここは Git Bash でだけ効く）
 ok timeout_kill_no_job_notice '! has "Killed"'
 # 印だけの行は次の文に付く（0.13.0）。印が続いても、間に空行や注釈があっても同じ文に付く
@@ -634,15 +674,15 @@ OUT=$(bash "$SVAR" --in "$T/ag" --again "$W2" "$T/ag.svar" 2>&1); RC=$?
 ok again_changed_line_reruns '((RC == 3)) && [[ $(wc -l <"$T/ag/cnt1") -eq 2 && $(wc -l <"$T/ag/cnt3") -eq 1 ]] && ! field 一 reused && field 三 "\"reused\":true" && field 三 "\"state\":\"unknown\"" && field 三 "上の行「一」が走り直した"'
 OUT=$(bash "$SVAR" --again "$T/nonexistent" "$T/ag.svar" 2>&1); RC=$?
 ok again_missing_refuses '((RC == 2)) && has "--again の置き場"'
-# 0.23.4: 重い機体では 1 秒のうちに bash が立ち上がって echo まで届かないことがあった（送った数を数える柵が揺れた）。時間切れの 3 秒に余裕を取り、sleep 8 で時間切れになることは変えない
+# 先に送信記録を書き、その後のパイプまたは読み戻しで unknown にする。再開の検査を起動時間に依存させない。
 cat >"$T/un.svar" <<'E'
 As t, plz.
-@timeout(3) 送 = sh("echo s >> sent; sleep 8")
-@timeout(3) @verify(sh("test -e arrived")) 確 = sh("echo s >> sent_v; sleep 8")
-@idem("同じ行を足すだけで、何度やっても困らない") @timeout(3) 度 = sh("echo s >> sent_i; sleep 8")
+送 = sh("echo s >> sent; (exit 1) | cat")
+@verify(sh("test -e arrived")) 確 = sh("echo s >> sent_v")
+@idem("同じ行を足すだけで、何度やっても困らない") 度 = sh("echo s >> sent_i; (exit 1) | cat")
 E
 OUT=$(bash "$SVAR" --in "$T/ag" "$T/un.svar" 2>&1); RC=$?; W1=$(work_of)
-ok unknown_first '((RC == 3))'
+ok unknown_first '((RC == 3)) && field 送 "\"state\":\"unknown\"" && field 確 "\"state\":\"unknown\"" && field 度 "\"state\":\"unknown\"" && [[ $(wc -l <"$T/ag/sent") -eq 1 && $(wc -l <"$T/ag/sent_v") -eq 1 && $(wc -l <"$T/ag/sent_i") -eq 1 ]]'
 : >"$T/ag/arrived"
 OUT=$(bash "$SVAR" --in "$T/ag" --again "$W1" "$T/un.svar" 2>&1); RC=$?
 ok again_unknown_not_resent '[[ $(wc -l <"$T/ag/sent") -eq 1 ]] && field 送 "\"state\":\"unknown\"" && field 送 送り直さない'
@@ -1376,14 +1416,14 @@ cat >"$T/term181.svar" <<E
 As t, plz.
 a = sh("sleep 3$mk.5 | cat")
 E
-# 0.23.4: 柵が途中で抜けても（SVAR_FAIL_FAST の時・上限で止められた時）、この柵の sleep を残さない
+# 0.24.1: 柵が途中で抜けても（SVAR_FAIL_FAST の時・上限で止められた時）、この柵の sleep を残さない
 clean181() { local f; for f in $(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null); do f=${f#/proc/}; kill -KILL "${f%%/*}" 2>/dev/null; done; }
 trap clean181 EXIT
 bash "$SVAR" "$T/term181.svar" >"$T/term181.out" 2>&1 & sp=$!
 for ((k = 0; k < 100; k++)); do grep -lsaE "$re" /proc/[0-9]*/cmdline >/dev/null 2>&1 && break; sleep 0.1; done
 seen181=$k
 kill -TERM "$sp"
-# 0.23.4: 止まらない svar（壊した写し）を、壊した写しの上限まで待たない。10 秒で KILL して trc を 137 にする
+# 0.24.1: 止まらない svar（壊した写し）を、壊した写しの上限（240 秒）まで待たない。10 秒で KILL して trc を 137 にする
 for ((k = 0; k < 100; k++)); do kill -0 "$sp" 2>/dev/null || break; sleep 0.1; done
 kill -KILL "$sp" 2>/dev/null; wait "$sp"; trc=$?
 for ((k = 0; k < 50; k++)); do grep -lsaE "$re" /proc/[0-9]*/cmdline >/dev/null 2>&1 || break; sleep 0.1; done

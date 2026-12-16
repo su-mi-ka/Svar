@@ -12,6 +12,7 @@
 #   記術の一行: [印…] 名 = 呼び出し / 受け手.呼び出し / 受け手?.呼び出し / 受け手 | 呼び出し / 受け手 ?| 呼び出し
 #               / 受け手!.呼び出し / 受け手 !| 呼び出し（受け手が通らなかった時だけ走る拾い直し）
 #     呼び出し: sh wsl(linux) py(python) node(js) read(読む) say(声) に ("文字") か <<区切り
+#               ほかのプログラム言語（ruby perl pwsh cmd go java rust c … 一覧は svar --langs）も同じ形で書ける
 #     <<END は次の行から END だけの行までを渡し {名.out} を埋める。<<'END' は一字も変えない
 #     | は受け手の出力（全文）を標準入力へ渡す。印: @idem @pure @strict @timeout(秒) @expect @reject @verify
 #     @hold(名) 同じ名を握る行は同時に走らない（* は一本だけで走る）/ @tx(組) 組の全部が ok の時だけ write を書く
@@ -26,7 +27,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.23.4
+SVAR_VERSION=0.24.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -63,6 +64,116 @@ SVAR_SELF=${BASH_SOURCE[0]}
 [[ $SVAR_SELF == /* || $SVAR_SELF =~ ^[A-Za-z]:[\\/] ]] || SVAR_SELF=$PWD/$SVAR_SELF
 RE_SUBNOTE=$'^([0-9]+)\t(.*)$'
 
+# ---------- 言語の表（0.24.0）----------
+# 一枚の記術に書けるプログラム言語。一行が一つの言語で、読み手（parse_call）・走らせ手（run_call）・一覧（--langs）が
+# 同じ表を読む。新しい言語は、ここに一行足せば足りる。
+#   名前|別名（, 区切り）|ファイルの尻|注釈の頭|動かし方|命令の候補（; 区切り。先に見つかった物を使い、最後にファイルの道を足す）
+# 動かし方: file=命令にファイルを渡して走らせる / build=組んでから、出来た物を走らせる
+# 中身は必ずファイルで渡す（引数にしない）。道具の道は SVAR_<名前の大文字>（例 SVAR_RUBY）で渡せる。
+# sh・wsl・py・node は前からの呼び出しで、この表の外にある（記術の引数・@strict・最後の | の読みを持つのは sh と wsl だけ）。
+# The language table (0.24.0). One row per language; the parser, the runner and --langs read the same rows.
+#   name|aliases|file suffix|comment prefix|how|candidate commands (the first one found wins; the file path is appended)
+# how: file = hand the file to the command / build = compile, then run what was built
+# Code always travels in a file, never as an argument. SVAR_<NAME> (for example SVAR_RUBY) overrides the command's path.
+LANG_ROWS='ruby|rb|.rb|#|file|ruby
+perl|pl|.pl|#|file|perl
+php||.php|//|file|php
+lua||.lua|--|file|lua;lua5.4;lua5.3;luajit
+rscript|R|.R|#|file|Rscript
+julia|jl|.jl|#|file|julia
+pwsh|powershell,ps|.ps1|#|file|pwsh -NoLogo -NoProfile -NonInteractive -File;powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
+cmd|bat|.cmd|::|file|cmd.exe /d /q /c;cmd /d /q /c
+deno||.ts|//|file|deno run -A
+bun||.ts|//|file|bun run
+ts|typescript|.ts|//|file|deno run -A;bun run;tsx;node --experimental-strip-types
+go|golang|.go|//|file|go run
+java||.java|//|file|java
+kotlin|kts|.kts|//|file|kotlinc -script;kotlin
+swift||.swift|//|file|swift
+dart||.dart|//|file|dart run
+cs|csharp|.csx|//|file|dotnet-script;csi;dotnet
+fsharp|fsx|.fsx|//|file|dotnet fsi
+haskell|hs|.hs|--|file|runghc;runhaskell
+ocaml|ml|.ml||file|ocaml
+elixir|exs|.exs|#|file|elixir
+nim||.nim|#|file|nim r --hints:off
+zig||.zig|//|file|zig run
+crystal|cr|.cr|#|file|crystal run
+tcl||.tcl|#|file|tclsh
+groovy||.groovy|//|file|groovy
+scala||.scala|//|file|scala-cli run;scala
+awk||.awk|#|file|awk -f;gawk -f
+sed||.sed|#|file|sed -f
+jq||.jq|#|file|jq -f
+zsh||.zsh|#|file|zsh
+fish||.fish|#|file|fish
+dash||.sh|#|file|dash
+ksh||.ksh|#|file|ksh
+c||.c|//|build|cc;gcc;clang;tcc
+cpp|cxx|.cpp|//|build|c++;g++;clang++
+rust|rs|.rs|//|build|rustc --edition 2021'
+declare -A LANG_OF=() LANG_SUF=() LANG_CMT=() LANG_HOW=() LANG_CMDS=() LANG_ALIAS=()
+LANG_NAMES=() LANG_CALLS=''
+while IFS='|' read -r _ln _la _ls _lc _lh _lx; do
+  [[ -n $_ln ]] || continue
+  LANG_NAMES+=("$_ln")
+  LANG_OF[$_ln]=$_ln LANG_SUF[$_ln]=$_ls LANG_CMT[$_ln]=$_lc LANG_HOW[$_ln]=$_lh LANG_CMDS[$_ln]=$_lx LANG_ALIAS[$_ln]=$_la
+  LANG_CALLS+="|$_ln"
+  for _l1 in ${_la//,/ }; do LANG_OF[$_l1]=$_ln; LANG_CALLS+="|$_l1"; done
+done <<<"$LANG_ROWS"
+unset _ln _la _ls _lc _lh _lx _l1
+# is_code 種類 — コードを走らせる呼び出しか（sh・wsl・py・node と、表の言語）
+# is_code KIND — a call that runs code: sh, wsl, py, node, or a language of the table
+is_code() { case $1 in sh|wsl|py|node) return 0 ;; esac; [[ -n ${LANG_HOW[$1]+x} ]]; }
+# PowerShell の行の頭に足す一文。出力を UTF-8 にして、終わる時にコンソールの文字コードを元へ戻す（Windows PowerShell 5.1 は
+# コンソールの文字コードで書くので、日本語が UTF-8 で返らない）。台本のファイルには BOM を付ける（5.1 は BOM の無い台本を ANSI で読む）
+# One statement put before a PowerShell block: write UTF-8, and give the console its code page back on exit. The script
+# file gets a BOM, because Windows PowerShell 5.1 reads a script without one as ANSI
+PWSH_PRE='$global:__svar_oe=[Console]::OutputEncoding;[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$null=Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action {[Console]::OutputEncoding=$global:__svar_oe};'
+# pwsh_head_free 中身 — 最初の文の前に一文を足してよいか。using・param・#requires・[CmdletBinding が頭に要る台本には足さない
+# pwsh_head_free TEXT — whether a statement may go before the first one (not before using, param, #requires, [CmdletBinding)
+pwsh_head_free() {
+  local l t
+  while IFS= read -r l || [[ -n $l ]]; do
+    t=${l#"${l%%[!$' \t']*}"}
+    [[ -z $t ]] && continue
+    t=${t,,}
+    [[ $t == '#requires'* ]] && return 1
+    [[ $t == '#'* ]] && continue
+    # A leading block comment can hide a required header. An attribute can precede param.
+    [[ $t == '<#'* || $t == '['* || $t == using[$' \t']* || $t == param* ]] && return 1
+    return 0
+  done <<<"$1"
+  return 0
+}
+lang_suffix() {
+  local bin=${2//\\//}
+  bin=${bin##*/}
+  case "$1:${bin,,}" in
+    cs:dotnet|cs:dotnet.exe) printf -v "$3" '.cs' ;; # .NET file-based app, versus a .csx script
+    *) printf -v "$3" '%s' "${LANG_SUF[$1]}" ;;
+  esac
+}
+# list_langs — 言語の表を一行ずつ JSON で出す（--langs）。この機体で見つかった道具の道つき（無ければ null）
+# list_langs — one JSON line per language (--langs), with the command found on this machine (null if none)
+list_langs() {
+  local k exe a aj cj fj sj
+  for k in sh wsl py node "${LANG_NAMES[@]}"; do
+    aj='' exe=''
+    case $k in
+      sh) exe=$BASH cj='bash' sj='' ;;
+      wsl) if ((ONWIN)); then exe=$(type -P wsl.exe) || exe=''; else exe=$BASH; fi; cj='wsl.exe -e bash' aj='"linux",' sj='' ;;
+      py) find_interp py exe || exe=''; cj='python3;python;py' aj='"python",' sj='.py' ;;
+      node) find_interp node exe || exe=''; cj='node' aj='"js",' sj='.js' ;;
+      *) find_interp "$k" exe || exe=''; cj=${LANG_CMDS[$k]}; lang_suffix "$k" "$exe" sj
+         for a in ${LANG_ALIAS[$k]//,/ }; do jset a "$a"; aj+="$a,"; done ;;
+    esac
+    if [[ -n $exe ]]; then jset fj "$exe"; else fj=null; fi
+    jset cj "$cj"; jset sj "$sj"
+    printf '{"lang":"%s","aliases":[%s],"suffix":%s,"how":"%s","commands":%s,"found":%s}\n' "$k" "${aj%,}" "$sj" "${LANG_HOW[$k]-builtin}" "$cj" "$fj"
+  done
+}
+
 # BEGIN MESSAGE CATALOG
 declare -A MSG_EN=(
   [parse_expected_token]='Expected '\''%s'\'', found '\''%s'\''.'
@@ -90,8 +201,8 @@ declare -A MSG_EN=(
   [parse_write_source]='Give write exactly one input, either a <<DELIMITER block or a pipe from a preceding statement.'
   [parse_write_pure]='@pure cannot be applied to write because it modifies a file.'
   [parse_write_empty_path]='write requires a nonempty path.'
-  [parse_each_call]='Only sh, wsl, py and node accept per-item input (|*).'
-  [parse_serve_call]='@serve supports only sh, wsl, py and node.'
+  [parse_each_call]='Only calls that run code (sh, wsl, py, node and the languages of --langs) accept per-item input (|*).'
+  [parse_serve_call]='@serve supports only calls that run code (sh, wsl, py, node and the languages of --langs).'
   [parse_serve_check_kind]='Use a read-only readiness check inside @serve (sh, wsl, py, node or read).'
   [parse_serve_pipe]='@serve cannot be combined with | or |*.'
   [parse_serve_empty_check]='The @serve readiness check is empty.'
@@ -194,6 +305,7 @@ declare -A MSG_EN=(
   [rt_reply_skipped]='Skipped: %s'
   [rt_reply_rescued]='Did not pass, then picked up by a rescue step: %s'
   [rt_rescued_item]='%s (picked up by "%s")'
+  [rt_rescued_inside]='%s (inside "%s", which a rescue step picked up)'
   [rt_rescue_notfailed]='not rescued: "%s" passed'
   [rt_rescue_unknown]='not rescued: "%s" was only sent and may have taken effect, so another path could do it twice'
   [rt_tx_staged]='held for transaction "%s": written only when every step in it is ok'
@@ -202,7 +314,7 @@ declare -A MSG_EN=(
   [rt_tx_commit_failed]='could not write while committing transaction "%s"'
   [rt_tx_after_fail]='not written: committing transaction "%s" stopped at "%s"'
   [rt_tx_handed]='held for transaction "%s" of the parent: the parent writes it when every step of its group is ok'
-  [rt_undone_item]='%s (undone by "%s"; the work itself did not finish)'
+  [rt_undone_item]='%s (undone by "%s")'
   [rt_reply_undone]='Did not pass, so undone: %s'
   [parse_undo_not_rescue]='@undo belongs on a rescue step (receiver!.call or receiver !| call).'
   [parse_tx_up_verify]='This write is held for transaction "%s" of the parent, which writes it. Put the @verify on a line of the parent.'
@@ -240,6 +352,7 @@ Usage: svar [--fix|--auto|--no-auto] [--as NAME] [--in DIR] [--again WORK] [--pl
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -c COMMAND
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -s < COMMAND_FILE
        svar --argv-sha256 HEX ARGS ...   (hash the NUL-terminated arguments)
+       svar --langs                      (the languages a step can be written in)
 
 --auto (or SVAR_AUTO=1) repairs safe syntax errors in script files and stdin before running. --no-auto turns it off.
 --auto also enables execution repairs for --plan or --graph. --fix previews the full proposal and plan.
@@ -258,7 +371,8 @@ Script arguments are available to Bash blocks, sh and wsl.
   name = receiver!.sh("command")      # !. and !| run only if the receiver did not pass
 The ? forms require a successful receiver. Use {name.out} for text or
 {name.path} for the file containing the full output.
-Calls: sh, wsl, py, node, read, say, write, svar.
+Calls: sh, wsl, py, node, read, say, write, svar, and the other languages (ruby, perl,
+       pwsh, cmd, go, java, rust, c ...). svar --langs lists them and what this machine has.
 Annotations: @idem, @pure, @strict, @timeout, @expect, @reject, @verify,
              @in, @serve, @hold(name), @tx(group), @after(name) and @undo. .again(N) retries an @idem step.
 --in sets the working directory. --again resumes from a previous work directory.
@@ -299,8 +413,8 @@ declare -A MSG_JA=(
   [parse_write_source]='write には書く中身が一つ要る（<<区切り の塊か、受け手 | write("道") のどちらか）'
   [parse_write_pure]='@pure は write に付けられない（ファイルを書く）'
   [parse_write_empty_path]='write の道が空'
-  [parse_each_call]='一行ごと（|*）に走らせられるのは sh・wsl・py・node だけ'
-  [parse_serve_call]='@serve（起こしたままにする）を付けられるのは sh・wsl・py・node だけ'
+  [parse_each_call]='一行ごと（|*）に走らせられるのは、コードを走らせる呼び出し（sh・wsl・py・node と、--langs の言語）だけ'
+  [parse_serve_call]='@serve（起こしたままにする）を付けられるのは、コードを走らせる呼び出し（sh・wsl・py・node と、--langs の言語）だけ'
   [parse_serve_check_kind]='@serve の中は、起きたかを確かめる読むだけの呼び出し（sh・wsl・py・node・read）'
   [parse_serve_pipe]='@serve は | や |* と一緒に使えない'
   [parse_serve_empty_check]='@serve の確かめに中身が無い（いつも通る確かめは、何も確かめていない）'
@@ -403,6 +517,7 @@ declare -A MSG_JA=(
   [rt_reply_skipped]='起こさなかった: %s'
   [rt_reply_rescued]='通らなかったが、拾い直した: %s'
   [rt_rescued_item]='%s（「%s」が拾い直した）'
+  [rt_rescued_inside]='%s（拾い直した「%s」の中）'
   [rt_rescue_notfailed]='拾い直さなかった: 「%s」は通っている'
   [rt_rescue_unknown]='拾い直さなかった: 「%s」は送ったまでで、効いたかもしれない（別の道で二度やることになる）'
   [rt_tx_staged]='組「%s」に控えた（組の全部が ok の時だけ書く）'
@@ -411,7 +526,7 @@ declare -A MSG_JA=(
   [rt_tx_commit_failed]='組「%s」を確定する途中で、書けなかった'
   [rt_tx_after_fail]='書かなかった: 組「%s」の確定が「%s」で止まった'
   [rt_tx_handed]='親の組「%s」へ控えを渡した（親の組の全部が ok の時に親が書く）'
-  [rt_undone_item]='%s（「%s」が戻した。元の仕事は終わっていない）'
+  [rt_undone_item]='%s（「%s」が戻した）'
   [rt_reply_undone]='通らなかったので、戻した: %s'
   [parse_undo_not_rescue]='@undo は拾い直しの行（受け手!.呼び出し か 受け手 !| 呼び出し）にだけ付けられる'
   [parse_tx_up_verify]='この write は親の組「%s」へ渡すので、書くのは親です。読み戻しの @verify は親の行に書いてください'
@@ -449,6 +564,7 @@ declare -A MSG_JA=(
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -c 命令
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -s < 命令ファイル
         svar --argv-sha256 指紋 引数…（各引数を NUL で終えて照合）
+        svar --langs（行に書けるプログラム言語の一覧）
 
 --auto（または SVAR_AUTO=1）で、ファイルと標準入力の記術の構文を直してから走らせます。--no-auto で切ります。
 --auto は --plan・--graph でも実行時の構文修正を有効にします。--fix は修正案の全文と実行計画を表示します。
@@ -466,7 +582,8 @@ As 名前, plz. の後に Hello, world なら名前はそのまま、Hello, worl
   名 = 受け手 | svar()         ほかの行が書いた記術を、そのまま展開して走らせる
   名 = 受け手!.sh("命令")      !. と !| は受け手が通らなかった時だけ走る（拾い直し）
 ? の付く形は受け手の成功が条件です。{名.out} は文字、{名.path} は全文のファイルの道です。
-呼び出し: sh wsl py node read say write svar
+呼び出し: sh wsl py node read say write svar と、ほかのプログラム言語（ruby perl pwsh cmd go java rust c …）。
+          svar --langs で、書ける言語と、この機体で見つかった道具を並べます。
 印: @idem @pure @strict @timeout @expect @reject @verify @in @serve @hold(名) @tx(組) @after(名) @undo
 @idem の行では .again(回数) で再試行できます。
 --in は作業の場所、--again は前の走りの置き場、--plan は計画、--graph はその図（Mermaid）です。
@@ -610,7 +727,8 @@ parse_call() {
   case $nm in
     sh) C_KIND=sh ;; read|読む) C_KIND=read ;; say|声) C_KIND=say ;; wsl|linux) C_KIND=wsl ;;
     py|python) C_KIND=py ;; node|js) C_KIND=node ;; write|書く) C_KIND=write ;; svar|展開) C_KIND=svar ;;
-    *) fail2_msg "$LNO" parse_unknown_call "$nm" ;;
+    # 0.24.0: 言語の表の名前と別名（ruby・rb・pwsh・go …）/ names and aliases of the language table
+    *) if [[ -n ${LANG_OF[$nm]+x} ]]; then C_KIND=${LANG_OF[$nm]}; else fail2_msg "$LNO" parse_unknown_call "$nm"; fi ;;
   esac
   C_VERB=0 C_BODY='' C_HASBODY=0 C_BLINES=0 C_EMPTY=0
   if [[ $C_KIND == write ]]; then
@@ -660,13 +778,15 @@ read_reason() {
   n=${#C_WHY}
   ((n >= 10 || HUMAN)) || fail2_msg "$LNO" parse_reason_short "$1" "${n}"
 }
-# empty_cmd 種類 中身 — 空の行と注釈（sh・wsl・py は #、node は //）だけなら 0
+# empty_cmd 種類 中身 — 空の行と注釈（sh・wsl・py は #、node は //、表の言語は表の注釈の頭）だけなら 0
 empty_cmd() {
   local l t c='#'
   [[ $1 == node ]] && c='//'
+  [[ -n ${LANG_HOW[$1]+x} ]] && c=${LANG_CMT[$1]}
   while IFS= read -r l || [[ -n $l ]]; do
     t=${l#"${l%%[!$SP]*}"}
-    [[ -z $t || $t == "$c"* ]] && continue
+    [[ -z $t ]] && continue
+    [[ -n $c && $t == "$c"* ]] && continue
     return 1
   done <<<"$2"
   return 0
@@ -826,25 +946,33 @@ parse_stmt() {
     POS=$after
     # 拾い直し（受け手!. / 受け手!|）: 名の字に ! は使えるので、受け手の名にくっついて読まれた ! を外す
     if [[ $t == ?*'!' && ( ${LINE:POS:1} == '.' || ${LINE:POS:1} == '|' ) ]]; then t=${t%'!'} RESC[i]=1; fi
+    local op_at=$POS; ((RESC[i])) && op_at=$((POS - 1))
     if ((RESC[i])) && [[ ${LINE:POS:1} == '.' ]]; then ((POS++))
     elif ((RESC[i])); then PIPE[i]=1; ((POS++)); skip_ws
     elif [[ ${LINE:POS:2} == '?.' ]]; then COND[i]=1; ((POS += 2))
     elif [[ ${LINE:POS:1} == '.' ]]; then ((POS++))
     else
       skip_ws
-      # 長い方から読む（?|* → ?| → !| → !. → |* → |）
+      op_at=$POS
+      # 長い方から読む（?|* → ?| → !| → !. → |* → | → ?. → .）
+      # 0.24.0: 空白を挟んだ ?. と . も読む。文と認める形（RE_ST の B3・B4）は前から空白を許していたのに、読み手だけが
+      # 断っていた（認める側と読む側が、同じ字を別々に読んでいた）
+      # 0.24.0: ?. and . may be spaced too. The statement recognizer (B3, B4 of RE_ST) always allowed the blanks,
+      # while this reader refused them: two readers of one syntax disagreed
       if [[ ${LINE:POS:3} == '?|*' ]]; then COND[i]=1 EACH[i]=1; ((POS += 3))
       elif [[ ${LINE:POS:2} == '?|' ]]; then COND[i]=1 PIPE[i]=1; ((POS += 2))
       elif [[ ${LINE:POS:2} == '!|' ]]; then RESC[i]=1 PIPE[i]=1; ((POS += 2))
       elif [[ ${LINE:POS:2} == '!.' ]]; then RESC[i]=1; ((POS += 2))
       elif [[ ${LINE:POS:2} == '|*' ]]; then EACH[i]=1; ((POS += 2))
       elif [[ ${LINE:POS:1} == '|' ]]; then PIPE[i]=1; ((POS++))
+      elif [[ ${LINE:POS:2} == '?.' ]]; then COND[i]=1; ((POS += 2))
+      elif [[ ${LINE:POS:1} == '.' ]]; then ((POS++))
       else fail2_msg "$LNO" parse_expected_call "${LINE:POS:1}"; fi
-      skip_ws
     fi
+    skip_ws
     [[ -n ${IDX[$t]+x} ]] || fail2_msg "$LNO" parse_undefined_name "$t"
     RECV[i]=${IDX[$t]}
-    receiver_pos=$rhs; receiver_len=${#t}; operator_pos=$((rhs+receiver_len))
+    receiver_pos=$rhs; receiver_len=${#t}; operator_pos=$op_at
     parse_call
   fi
   KIND[i]=$C_KIND ARG[i]=$C_ARG ARAW[i]=$C_VERB
@@ -854,7 +982,7 @@ parse_stmt() {
     ((PURE[i])) && fail2_msg "$LNO" parse_write_pure
     [[ -n ${ARG[i]} ]] || fail2_msg "$LNO" parse_write_empty_path
   fi
-  if ((EACH[i])) && [[ $C_KIND != sh && $C_KIND != wsl && $C_KIND != py && $C_KIND != node ]]; then
+  if ((EACH[i])) && ! is_code "$C_KIND"; then
     fail2_msg "$LNO" parse_each_call
   fi
   if [[ $C_KIND == svar ]]; then
@@ -868,7 +996,7 @@ parse_stmt() {
     fi
   fi
   if [[ -n ${SVK[i]} ]]; then
-    [[ $C_KIND == sh || $C_KIND == wsl || $C_KIND == py || $C_KIND == node ]] || fail2_msg "$LNO" parse_serve_call
+    is_code "$C_KIND" || fail2_msg "$LNO" parse_serve_call
     [[ ${SVK[i]} == say || ${SVK[i]} == write || ${SVK[i]} == svar ]] && fail2_msg "$LNO" parse_serve_check_kind
     ((EACH[i] || PIPE[i])) && fail2_msg "$LNO" parse_serve_pipe
     if [[ ${SVK[i]} != read ]] && empty_cmd "${SVK[i]}" "${SVA[i]}"; then
@@ -1003,7 +1131,7 @@ svar_check() {
 #   (b) 名 = 何か(   (c) 名 = 受け手 演算子 何か(   (d) (b)(c) の ( の代わりに << は、知っている呼び出しの時だけ
 #   (a) @＋英小文字で始まり、後ろに (b)〜(d) の形がある行（印つきの文）
 # どれも = の前後に空白が要る（name=value は bash の代入）。この形の行は、bash としては構文エラーか、まず書かない行
-CALLS='sh|wsl|linux|py|python|node|js|svar|展開|read|読む|say|声|write|書く'
+CALLS='sh|wsl|linux|py|python|node|js|svar|展開|read|読む|say|声|write|書く'$LANG_CALLS
 ID="[^${SP}().?=,\"@{}<>|]+"
 OPS='\?\|\*|\?\||!\||!\.|\|\*|\||\?\.|\.'
 B1="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*\\("
@@ -1214,37 +1342,60 @@ to_mnt() { # Windows の道を WSL の /mnt の道にする
   [[ $p =~ ^([A-Za-z]):(/.*)$ ]] || return 1
   local d=${BASH_REMATCH[1]}; printf -v "$2" '/mnt/%s%s' "${d,,}" "${BASH_REMATCH[2]}"
 }
-# path_for 種類 道 変数 — その呼び出しの中から開ける形の道（sh は POSIX、Windows の py・node は C:/…、wsl は /mnt/…）
+# path_for 種類 道 変数 — その呼び出しの中から開ける形の道（sh は POSIX、Windows の py・node・表の言語は C:/…、wsl は /mnt/…）
 path_for() {
   local _pf=$2
   if ((ONWIN)); then
     case $1 in
-      py|node) _pf=$(wpath "$2") ;;
       wsl) to_mnt "$2" _pf || _pf=$2 ;;
+      sh|say|read|write|svar) ;;
+      # py・node と表の言語は、Windows のネイティブの道具が読む / py, node and the table languages run native tools
+      *) _pf=$(wpath "$2") ;;
     esac
   fi
   printf -v "$3" '%s' "$_pf"
 }
-# find_interp 種類 変数 — py・node の道具の道を探す。SVAR_PYTHON / SVAR_NODE があればそれ。
+# find_interp 種類 変数 — コードの呼び出しの道具の道を探す。SVAR_PYTHON / SVAR_NODE / SVAR_<名前の大文字> があればそれ。
+# 表の言語は、候補を書いた順に探す。道具の後ろに足す引数は FI_ARGS に入る（候補ごとに違う）。
 # Windows の Microsoft Store の殻（WindowsApps の下）は、呼ぶと返らないことがあるので外す
+# find_interp KIND VAR — the command that runs KIND. SVAR_PYTHON, SVAR_NODE or SVAR_<NAME> wins. Table languages try
+# their candidates in order; the arguments that follow the command land in FI_ARGS
 find_interp() {
-  local _fi_env='' _fi_c _fi_p _fi_list=()
+  local _fi_env='' _fi_c _fi_p _fi_v _fi_sdk _fi_list=() _fi_w=() IFS=$' \t\n'
+  FI_ARGS=()
   case $1 in
     py) _fi_env=${SVAR_PYTHON:-}; _fi_list=(python3 python py) ;;
     node) _fi_env=${SVAR_NODE:-}; _fi_list=(node) ;;
+    *) [[ -n ${LANG_CMDS[$1]+x} ]] || return 1
+       _fi_v=SVAR_${1^^}; _fi_env=${!_fi_v:-}
+       IFS=';' read -r -a _fi_list <<<"${LANG_CMDS[$1]}" ;;
   esac
-  if [[ -n $_fi_env ]]; then printf -v "$2" '%s' "$_fi_env"; return 0; fi
+  if [[ -n $_fi_env ]]; then
+    # 道を渡された時は、一つ目の候補の引数を使う（道具だけを差し替える）
+    read -r -a _fi_w <<<"${_fi_list[0]-}"; FI_ARGS=("${_fi_w[@]:1}")
+    printf -v "$2" '%s' "$_fi_env"; return 0
+  fi
   for _fi_c in "${_fi_list[@]}"; do
-    _fi_p=$(type -P "$_fi_c") || continue
+    read -r -a _fi_w <<<"$_fi_c"
+    _fi_p=$(type -P "${_fi_w[0]}") || continue
     [[ $_fi_p == *WindowsApps* ]] && continue
+    if [[ $1 == ts && ${_fi_w[0]} == node ]]; then
+      # Some distributors build Node with the flag but without the TypeScript implementation.
+      "$_fi_p" --experimental-strip-types -e 'if (process.features.typescript === false) process.exit(1)' >/dev/null 2>&1 || continue
+    fi
+    if [[ $1 == cs && ${_fi_w[0]} == dotnet ]]; then
+      _fi_sdk=$(cd -- "${3:-.}" && "$_fi_p" --version 2>/dev/null) || continue
+      [[ $_fi_sdk =~ ^([0-9]+)\. ]] && ((10#${BASH_REMATCH[1]} >= 10)) || continue
+    fi
+    FI_ARGS=("${_fi_w[@]:1}")
     printf -v "$2" '%s' "$_fi_p"; return 0
   done
   return 1
 }
 # run_call 種類 中身 置き場の頭 行の名 秒 [標準入力] [strict] [場所] — 境目を越えるのは道だけ。中身は必ずファイルで渡す
-# 0.23.4: 時間切れのある子は { ( … ) …; } 2>"$P.notice" で包む。Git Bash の timeout は KILL で子と自分ごと落ち、
+# 0.24.1: 時間切れのある子は { ( … ) …; } 2>"$P.notice" で包む。Git Bash の timeout は KILL で自分ごと落ち、
 # 包まないと bash の「Killed」の知らせが svar の中身のコードごと svar の標準エラーへ出る。知らせは記録の .notice に残す
-# 0.23.4: children with a time limit are wrapped in { ( … ) …; } 2>"$P.notice". On Git Bash, timeout dies by KILL with its
+# 0.24.1: children with a time limit are wrapped in { ( … ) …; } 2>"$P.notice". On Git Bash, timeout dies by KILL with its
 # child, and bash would print its "Killed" job notice, with svar's own source, on svar's stderr. The notice stays in the record
 run_call() {
   local kind=$1 arg=$2 P=$3 nm=$4 tmo=$5 inp=${6:-/dev/null} strict=${7:-0} dir=${8:-} rc
@@ -1312,11 +1463,44 @@ run_call() {
       local rp=''
       [[ -f $sw/.reply ]] && IFS= read -r -d '' rp <"$sw/.reply"
       if [[ -n $rp ]]; then printf '%s\n' "$rp" >"$P.out"; else : >"$P.out"; fi ;;
-    sh|wsl|py|node)
-      local src=$P.cmd
+    *)
+      # コードを走らせる呼び出し（sh・wsl・py・node と、言語の表の言語）。中身は必ずファイルで渡す
+      # A call that runs code (sh, wsl, py, node, or a language of the table). The code always travels in a file
+      local src=$P.cmd how=${LANG_HOW[$kind]-}
+      local exe=''
+      if [[ $kind != sh && $kind != wsl ]] && ! find_interp "$kind" exe "$dir"; then
+        local hint=SVAR_${kind^^}; [[ $kind == py ]] && hint=SVAR_PYTHON
+        msg rt_interpreter_missing "$nm" "$kind" "$hint"
+        printf '%s\n' "$MSG" >"$P.err"
+        : >"$P.out"; printf '%s' 127 >"$P.code"; return
+      fi
       case $kind in py) src=$P.py ;; node) src=$P.js ;; esac
+      if [[ -n $how ]]; then
+        # 表の言語: ファイルの名を識別子の形にする（数字で始まる名や . の入った名を断る言語がある）
+        local sd=${P%/*} sb=${P##*/} suffix
+        [[ $sd == "$P" ]] && sd=.
+        lang_suffix "$kind" "$exe" suffix
+        src=$sd/svar_${sb//[!A-Za-z0-9]/_}$suffix
+      fi
       # @strict: 途中の命令かパイプの途中の命令が通らなければ止まる（pytest | tail の 0 で赤が隠れない）
-      if ((strict)); then printf 'set -euo pipefail\n%s\n' "$arg" >"$src"; else printf '%s\n' "$arg" >"$src"; fi
+      if ((strict)); then printf 'set -euo pipefail\n%s\n' "$arg" >"$src"
+      elif [[ $kind == php && $arg != '<?'* ]]; then printf '<?php %s\n' "$arg" >"$src"
+      elif [[ $kind == pwsh ]]; then
+        if pwsh_head_free "$arg"; then printf '\xef\xbb\xbf%s%s\n' "$PWSH_PRE" "$arg" >"$src"
+        else printf '\xef\xbb\xbf%s\n' "$arg" >"$src"; fi
+      elif [[ $kind == cmd ]]; then
+        # cmd.exe の台本は CR LF で書く（LF だけだと、ラベルへの goto が外れることがある）
+        local ca=${arg//$'\r'/}; printf '%s\r\n' "${ca//$'\n'/$'\r\n'}" >"$src"
+        if ((ONWIN)); then
+          # 包み: コンソールの文字コードを UTF-8 にしてから台本を呼び、終わったら元へ戻す（台本の日本語も出力も UTF-8 になる）
+          # A wrapper switches the console to UTF-8, calls the script, then puts the code page back
+          local cw; cw=$(LC_ALL=C.UTF-8 cygpath -w -- "$src")
+          printf '%s\r\n' '@echo off' 'for /f "tokens=2 delims=:" %%a in ('"'"'chcp'"'"') do set "__svar_cp=%%a"' \
+            'chcp 65001 >nul' "call \"$cw\"" 'set "__svar_rc=%errorlevel%"' \
+            'if defined __svar_cp chcp %__svar_cp% >nul' 'exit /b %__svar_rc%' >"${src%.cmd}_run.cmd"
+          src=${src%.cmd}_run.cmd
+        fi
+      else printf '%s\n' "$arg" >"$src"; fi
       local runner=(bash "$P.cmd") shown=$P.cmd
       # 名乗りの行が無いファイルは、写しではなく元の道で走らせる（エラーの文にも元の道が出る）
       [[ $kind == sh && -n $PURE_ORIG ]] && runner=(bash "$PURE_ORIG") shown=''
@@ -1331,20 +1515,36 @@ run_call() {
         fi
         # -e は、引数をシェルに通さずにそのまま渡す（-- は引用せずにつなぎ直す。台帳 #5）。空白や日本語の入った道も、引数も、そのまま届く
         runner=(wsl.exe ${SVAR_WSL_DISTRO:+-d "$SVAR_WSL_DISTRO"} -e bash "$lp" "${SARGS[@]}"); shown=$lp
-      elif [[ $kind == py || $kind == node ]]; then
+      elif [[ $kind != sh && $kind != wsl ]]; then
         # 中身はファイルで渡す（-c で渡さない）。Windows のネイティブの道具には C:/… の形の道を渡す
-        local exe f=$src
-        if ! find_interp "$kind" exe; then
-          local hint=SVAR_PYTHON; [[ $kind == node ]] && hint=SVAR_NODE
-          msg rt_interpreter_missing "$nm" "$kind" "$hint"
-          printf '%s\n' "$MSG" >"$P.err"
-          : >"$P.out"; printf '%s' 127 >"$P.code"; return
-        fi
+        local f=$src
         ((ONWIN)) && f=$(wpath "$src")
-        if [[ $kind == py ]]; then runner=("$exe" -X utf8 "$f"); else runner=("$exe" "$f"); fi
+        case ${how:-$kind} in
+          py) runner=("$exe" -X utf8 "$f") ;;
+          node) runner=("$exe" "$f") ;;
+          build)
+            # 組んでから走らせる。組めなければ、組む道具の終了コードと文がこの行の結果になる
+            # Compile, then run. If it does not compile, the compiler's exit code and text are this step's result
+            local bin=${src%.*}.bin
+            ((ONWIN)) && bin=$(wpath "$bin")
+            runner=(bash -c 'cc=$1 src=$2 bin=$3; shift 3; "$cc" "$@" -o "$bin" "$src" || exit $?; exec "$bin"' svar "$exe" "$f" "$bin" "${FI_ARGS[@]}") ;;
+          *)
+            # cmd.exe は / を切り替えの印と読むので、\ の道で渡す
+            [[ $kind == cmd && $ONWIN == 1 ]] && f=$(LC_ALL=C.UTF-8 cygpath -w -- "$src")
+            runner=("$exe" "${FI_ARGS[@]}" "$f") ;;
+        esac
         shown=$f
       fi
-      [[ -n $tmo ]] && runner=(timeout -k 1 "$tmo" "${runner[@]}")
+      local monitor=$P.err
+      if [[ -n $tmo ]]; then
+        local child_stderr=$P.err
+        [[ $child_stderr == /* || $child_stderr == [A-Za-z]:/* ]] || child_stderr=$PWD/$child_stderr
+        monitor=$P.deadline
+        # Keep the program itself as timeout's direct child, even on timeout
+        # implementations that signal only that PID. Its stderr cannot be
+        # mistaken for a signal diagnostic from the monitor.
+        runner=(timeout --verbose -k 1 "$tmo" sh -c 'exec "$@" 2>"$0"' "$child_stderr" "${runner[@]}")
+      fi
       # 0.16.0: 最後の | の左の終了コードを、BASH_ENV の EXIT の罠で読む（台本の字も行番号も変えない）
       # 0.16.0: an EXIT trap set through BASH_ENV records the last pipeline's exit codes (the script text is untouched)
       if [[ $kind == sh ]]; then rm -f -- "$P.pipe" "$P.pipeleft"; printf '%s\n' "$PIPE_ENV" >"$P.benv"; fi
@@ -1352,7 +1552,8 @@ run_call() {
         export MSYS_NO_PATHCONV=1
         [[ $kind == sh ]] && export SVAR_USER_BASH_ENV=${BASH_ENV-} SVAR_PIPE_OUT=$P.pipe BASH_ENV=$P.benv
         if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi
-        exec "${runner[@]}" ) >"$P.out" 2>"$P.err" <"$inp"; } 2>"$P.notice"; rc=$?
+        exec "${runner[@]}" ) >"$P.out" 2>"$monitor" <"$inp"; } 2>"$P.notice"; rc=$?
+      if [[ -n $tmo && -s $monitor && $rc != 124 && $rc != 137 ]]; then cat -- "$monitor" >>"$P.err"; fi
       if [[ -s $P.err && -n $shown ]]; then local e; e=$(<"$P.err"); printf '%s\n' "${e//"$shown"/svar:$nm}" >"$P.err"; fi ;;
   esac
   printf '%s' "$rc" >"$P.code"
@@ -1421,7 +1622,10 @@ pipe_name() {
     w=${PW[k]}
     ((PWDYN[k])) && return 0
     case $w in
-      '!'|'{'|'('|time|do|then|else|elif|if|while|until|command|builtin|exec|nohup) ((k++)); continue ;;
+      # 0.24.0: 複合の命令（( … )・{ …; }）と殻の予約語で始まる並びの終了は、頭の語の命令の物ではない。名を読まない
+      # 0.24.0: a compound command or a shell keyword does not exit with the first word's contract: not named
+      '('*|'{'|'}'*|case|for|select|function|'[['|coproc|esac|done|fi|in) return 0 ;;
+      '!'|time|do|then|else|elif|if|while|until|command|builtin|exec|nohup) ((k++)); continue ;;
       [0-9]'>'*|[0-9]'<'*|'>'*|'<'*)
         # 向きの印だけの語なら、向ける先は次の語 / a bare redirection operator takes the next word
         ((k++)); case $w in *'>'|*'<'|*'&') ((k++)) ;; esac; continue ;;
@@ -1450,50 +1654,144 @@ pipe_name() {
     return 0
   done
 }
-# pipe_seq 字 個数 — 台本の | が一つの並びだけで、命令が 個数 なら、左から順の命令の字を PSEQ に入れる。違えば 1
-# 引用の中・$( ) の中の | があれば数が合わないので読まない（名を当て推量しない）
-# pipe_seq TEXT COUNT — when every | in the text forms one pipeline of COUNT commands, PSEQ holds their text; else 1.
-# A | inside quotes or $( ) breaks the count, so such scripts keep the unknown reading
+# pipe_seq_flush — 並びが一つ終わった。命令が二つ以上なら数え、最初の一つを覚える（pipe_seq の局所を読む）
+# pipe_seq_flush — a pipeline ended; count it when it has two or more commands (reads pipe_seq's locals)
+pipe_seq_flush() {
+  if ((${#el[@]})); then
+    el+=("$cur"); ((multi += 1))
+    ((multi == 1)) && found=("${el[@]}")
+  fi
+  el=() cur=''
+  return 0
+}
+# pipe_seq 字 個数 — 台本の一番外の並びを読む。引用・$( )・`…`・( )・[[ ]]・注釈・ヒアドキュメントの中身にある | は、
+# この殻の並びではないので数えない。命令が二つ以上の並びが台本にちょうど一つで、その命令の数が 個数 なら、
+# 左から順の命令の字を PSEQ に入れる。違えば 1（名を当て推量しない）。
+# 0.24.0: それまでは字の | の数を先に見ていて、grep -E 'a|b' のように引用の中に | があるだけで読むのをやめていた。
+#         数える物は字ではなく並びなので、読み手そのものに数えさせる（未確認の大半がこの形だった）
+# pipe_seq TEXT COUNT — read the top-level pipelines of the script. A | inside quotes, $( ), backticks, ( ), [[ ]],
+# comments or here-document bodies is not a pipeline of this shell. When exactly one pipeline has two or more commands
+# and it has COUNT of them, PSEQ holds their text; else 1 (no guessing).
+# 0.24.0: the raw count of | characters used to refuse any script with a quoted | (grep -E 'a|b'). Pipelines are
+#         counted now, not characters
 pipe_seq() {
-  local t=$1 want=$2 k c q='' cur='' dep=0 len s re_any=$'[^ \t]' re_end=$'[^ \t]$'
-  local -a el=()
+  local t=$1 want=$2 k c n2 cur='' len st multi=0 j dq dw ds c2 rest line cmp hi
+  local re_any=$'[^ \t]' re_end=$'[^ \t]$' test_prefix=$'^[ \t]*((if|elif|while|until|then|do|else|!)[ \t]+)*$'
+  local -a el=() found=() stack=() hd=() hds=()
   PSEQ=()
   len=${#t}
   ((len <= 20000)) || return 1
-  s=${t//'||'/}; s=${s//[^|]/}
-  ((${#s} == want - 1)) || return 1
+  [[ $t == *'|'* ]] || return 1
   for ((k = 0; k < len; k++)); do
-    c=${t:k:1}
-    if [[ $q == "'" ]]; then [[ $c == "'" ]] && q=''; cur+=$c; continue; fi
-    if [[ $q == '"' || $q == '`' ]]; then
-      if [[ $c == '\' ]]; then cur+=$c${t:k+1:1}; ((k++)); continue; fi
-      [[ $c == "$q" ]] && q=''; cur+=$c; continue
-    fi
-    if ((dep)); then
-      case $c in '(') ((dep++)) ;; ')') ((dep--)) ;; "'"|'"'|'`') q=$c ;; esac
-      cur+=$c; continue
-    fi
+    c=${t:k:1} n2=${t:k+1:1}
+    st=''; ((${#stack[@]})) && st=${stack[-1]}
+    case $st in
+      S) [[ $c == "'" ]] && unset 'stack[-1]'; cur+=$c; continue ;;
+      A) case $c in
+           '\') cur+=$c$n2; ((k++)) ;;
+           "'") unset 'stack[-1]'; cur+=$c ;;
+           *) cur+=$c ;;
+         esac
+         continue ;;
+      D) case $c in
+           '\') [[ $n2 == $'\n' ]] || cur+=$c$n2; ((k++)) ;;
+           '"') unset 'stack[-1]'; cur+=$c ;;
+           '`') stack+=(B); cur+=$c ;;
+           '$') if [[ $n2 == '(' ]]; then stack+=(P); cur+='$('; ((k++)); else cur+=$c; fi ;;
+           *) cur+=$c ;;
+         esac
+         continue ;;
+      B) case $c in
+           '\') cur+=$c$n2; ((k++)) ;;
+           '`') unset 'stack[-1]'; cur+=$c ;;
+           *) cur+=$c ;;
+         esac
+         continue ;;
+      P|K|V)
+        case $c in
+          "'") stack+=(S) ;;
+          '"') stack+=(D) ;;
+          '`') stack+=(B) ;;
+          '\') cur+=$c$n2; ((k++)); continue ;;
+          '$')
+            if [[ $n2 == '(' ]]; then stack+=(P); cur+='$('; ((k++)); continue; fi
+            if [[ $n2 == '{' ]]; then stack+=(V); cur+='${'; ((k++)); continue; fi
+            if [[ $n2 == "'" ]]; then stack+=(A); cur+="\$'"; ((k++)); continue; fi ;;
+          '}') [[ $st == V ]] && unset 'stack[-1]' ;;
+          '(') [[ $st == P ]] && stack+=(P) ;;
+          ')') [[ $st == P ]] && unset 'stack[-1]' ;;
+          ']') if [[ $st == K && $n2 == ']' ]]; then unset 'stack[-1]'; cur+=']]'; ((k++)); continue; fi ;;
+        esac
+        cur+=$c; continue ;;
+    esac
     case $c in
-      "'"|'"'|'`') q=$c; cur+=$c ;;
-      '\') if [[ ${t:k+1:1} == $'\n' ]]; then cur+=' '; else cur+=$c${t:k+1:1}; fi; ((k++)) ;;
-      '$') if [[ ${t:k+1:1} == '(' ]]; then dep=1; cur+='$('; ((k++)); else cur+=$c; fi ;;
+      "'") stack+=(S); cur+=$c ;;
+      '"') stack+=(D); cur+=$c ;;
+      '`') stack+=(B); cur+=$c ;;
+      '\') [[ $n2 == $'\n' ]] || cur+=$c$n2; ((k++)) ;;
+      '$')
+        if [[ $n2 == '(' ]]; then stack+=(P); cur+='$('; ((k++))
+        elif [[ $n2 == '{' ]]; then stack+=(V); cur+='${'; ((k++))
+        elif [[ $n2 == "'" ]]; then stack+=(A); cur+="\$'"; ((k++))
+        else cur+=$c; fi ;;
+      # ( ) の中は別の殻か算術。中の | は、この殻の並びではない / inside ( ) is a subshell or arithmetic
+      '(') stack+=(P); cur+=$c ;;
+      '[') if [[ $n2 == '[' && $cur =~ $test_prefix && ${t:k+2:1} == [[:space:]] ]]; then stack+=(K); cur+='[['; ((k++)); else cur+=$c; fi ;;
+      '<')
+        if [[ $n2 == '(' ]]; then stack+=(P); cur+='<('; ((k++))
+        elif [[ $n2 == '&' ]]; then cur+='<&'; ((k++))
+        elif [[ $n2 == '<' && ${t:k+2:1} == '<' ]]; then cur+='<<<'; ((k += 2))
+        elif [[ $n2 == '<' ]]; then
+          # ヒアドキュメント: 区切りの語を読んでおき、次の改行の後ろの中身を飛ばす / a here-document: note its delimiter
+          j=$((k + 2)) ds=0 dq='' dw=''
+          [[ ${t:j:1} == '-' ]] && { ds=1; ((j++)); }
+          while [[ ${t:j:1} == ' ' || ${t:j:1} == $'\t' ]]; do ((j++)); done
+          while ((j < len)); do
+            c2=${t:j:1}
+            if [[ -n $dq ]]; then
+              if [[ $c2 == "$dq" ]]; then dq=''; else dw+=$c2; fi
+              ((j++)); continue
+            fi
+            case $c2 in
+              "'"|'"') dq=$c2 ;;
+              '\') ((j++)); dw+=${t:j:1} ;;
+              ' '|$'\t'|$'\n'|';'|'|'|'&'|'<'|'>'|'('|')') break ;;
+              *) dw+=$c2 ;;
+            esac
+            ((j++))
+          done
+          [[ -n $dw && -z $dq ]] || return 1
+          hd+=("$dw"); hds+=("$ds")
+          cur+=${t:k:j-k}; k=$((j - 1))
+        else cur+=$c; fi ;;
+      '>') if [[ $n2 == '(' ]]; then stack+=(P); cur+='>('; ((k++))
+           elif [[ $n2 == '&' || $n2 == '|' ]]; then cur+=$c$n2; ((k++))
+           else cur+=$c; fi ;;
       '|')
-        if [[ ${t:k+1:1} == '|' ]]; then
-          ((${#el[@]})) && { el+=("$cur"); break; }
-          cur=''; ((k++))
-        else
-          [[ ${t:k+1:1} == '&' ]] && ((k++))
-          el+=("$cur"); cur=''
-        fi ;;
+        if [[ $n2 == '|' ]]; then pipe_seq_flush; ((k++))
+        else [[ $n2 == '&' ]] && ((k++)); el+=("$cur"); cur=''; fi ;;
       '&')
-        if [[ ${t:k+1:1} == '>' || $cur == *'>' ]]; then cur+=$c; continue; fi
-        ((${#el[@]})) && { el+=("$cur"); break; }
-        cur=''; [[ ${t:k+1:1} == '&' ]] && ((k++)) ;;
+        if [[ $n2 == '>' ]]; then cur+=$c; continue; fi
+        pipe_seq_flush; [[ $n2 == '&' ]] && ((k++)) ;;
       ';'|$'\n')
-        # | の後ろの改行は並びの続き / a newline right after | continues the pipeline
-        if [[ $c == $'\n' ]] && ((${#el[@]})) && [[ ! $cur =~ $re_any ]]; then continue; fi
-        ((${#el[@]})) && { el+=("$cur"); break; }
-        cur='' ;;
+        if [[ $c == $'\n' ]]; then
+          # 待っているヒアドキュメントの中身を、区切りだけの行まで飛ばす（中身の | は、この殻の並びではない）
+          # skip the bodies of pending here-documents up to their delimiter lines
+          for hi in "${!hd[@]}"; do
+            while :; do
+              ((k + 1 < len)) || return 1
+              rest=${t:k+1}; line=${rest%%$'\n'*}; cmp=$line
+              if ((hds[hi])); then while [[ $cmp == $'\t'* ]]; do cmp=${cmp#$'\t'}; done; fi
+              if [[ $rest == *$'\n'* ]]; then k=$((k + ${#line} + 1)); else k=$len; fi
+              [[ $cmp == "${hd[hi]}" ]] && break
+              ((k < len)) || return 1
+            done
+          done
+          hd=() hds=()
+          # | の後ろの改行は並びの続き / a newline right after | continues the pipeline
+          if ((${#el[@]})) && [[ ! $cur =~ $re_any ]]; then continue; fi
+        fi
+        pipe_seq_flush ;;
       '#')
         if [[ ! $cur =~ $re_end ]]; then
           while ((k + 1 < len)) && [[ ${t:k+1:1} != $'\n' ]]; do ((k++)); done
@@ -1501,9 +1799,11 @@ pipe_seq() {
       *) cur+=$c ;;
     esac
   done
-  if ((k >= len)) && ((${#el[@]})); then el+=("$cur"); fi
-  ((${#el[@]} == want)) || return 1
-  PSEQ=("${el[@]}")
+  # 引用・( )・ヒアドキュメントが閉じないまま終わった台本は読まない / unterminated quotes, ( ) or here-documents: not read
+  ((${#stack[@]} == 0 && ${#hd[@]} == 0)) || return 1
+  pipe_seq_flush
+  ((multi == 1 && ${#found[@]} == want)) || return 1
+  PSEQ=("${found[@]}")
 }
 # pipe_answers 名 — 終了 1 が「見つからない・違う」という答えで、2 以上が通らなかった印の命令か（grep・diff・cmp・test など）
 # pipe_answers NAME — commands whose exit 1 answers "none" or "different" while 2 or more is an error
@@ -1582,6 +1882,20 @@ judge_output() {
   if [[ -n ${EXPR[i]} ]] && ! grep -Eq -- "${EXPR[i]}" "$P.out"; then msg rt_expect_failed; JST=err JREASON=$MSG; fi
   if [[ $JST == ok && -n ${REJ[i]} ]] && grep -Eq -- "${REJ[i]}" "$P.out" "$P.err"; then msg rt_reject_matched; JST=err JREASON=$MSG; fi
 }
+# An absent monitor log is the older path (e.g. a timed read). A signal
+# diagnostic means the deadline fired. A quiet 137 can also mean that the
+# monitor itself disappeared: require the shell's own EXIT record then.
+timeout_uncertain() {
+  local prefix=$1 code=$2 status
+  [[ $code == 124 || $code == 137 ]] || return 1
+  [[ ! -f $prefix.deadline || -s $prefix.deadline ]] && return 0
+  [[ $code == 137 ]] || return 1
+  [[ -s $prefix.pipe ]] || return 0
+  # 終了の記録は一行目だけ（0.23.0 から、その後ろに関数と別名の行が続く）/ the exit record is the first line only
+  status=''
+  IFS= read -r status <"$prefix.pipe" || true
+  [[ ${status##* } != 137 ]]
+}
 # judge 行 置き場の頭 — 終了コードと出力から状態を決める（JST・JREASON）。状態は観測が決める
 judge() {
   [[ ${KIND[$1]} == svar ]] && { judge_svar "$1" "$2"; return; }
@@ -1589,7 +1903,7 @@ judge() {
   if [[ $rc == 0 ]]; then
     judge_output "$i" "$P"
     [[ $JST == ok ]] && pipe_left "$i" "$P"
-  elif [[ ( $rc == 124 || $rc == 137 ) && -n ${TMO[i]} ]]; then
+  elif [[ -n ${TMO[i]} ]] && timeout_uncertain "$P" "$rc"; then
     msg rt_timeout; JST=unknown JREASON=$MSG
   else
     msg rt_exit_code "$rc"; JST=err JREASON=$MSG
@@ -1609,12 +1923,12 @@ judge_svar() {
     if [[ $rc == 2 && -n $nt ]]; then msg rt_expand_refused "$ln" "$nt"; JST=err JREASON=$MSG; return; fi
     msg rt_expand_lost "$rc"; JST=err JREASON=$MSG; return
   fi
-  local rs=0
-  read -r t ok er un sk rs <"$P.x/.counts"
+  local rs=0 ui=0
+  read -r t ok er un sk rs ui <"$P.x/.counts"
   jset wj "$P.x"
   put "$i" expanded "{\"lines\":$t,\"ok\":$ok,\"err\":$er,\"unknown\":$un,\"skipped\":$sk,\"rescued\":${rs:-0},\"work\":$wj}"
   if ((er)); then msg rt_expand_failed "$t" "$er"; JST=err JREASON=$MSG
-  elif ((un)); then msg rt_expand_unknown "$t" "$un"; JST=unknown JREASON=$MSG
+  elif ((un + ${ui:-0})); then msg rt_expand_unknown "$t" "$((un + ${ui:-0}))"; JST=unknown JREASON=$MSG
   elif [[ $rc != 0 ]]; then msg rt_exit_code "$rc"; JST=err JREASON=$MSG
   elif ((t == 0)); then msg rt_expand_empty; JST=skipped JREASON=$MSG; : >"$P.code"
   else judge_output "$i" "$P"; fi
@@ -2112,10 +2426,11 @@ piped_shape() {
   # 0.16.0: 台本の | が全部、罠で読めた最後の | の並びに入っていれば、左は見た（pipe_left が判じた）
   # 0.16.0: if every | in the text belongs to the last pipeline the trap read, the left side was observed
   if [[ ${KIND[i]} == sh && -s $W/$i.pipe ]]; then
-    local ps=() s=$t np
+    local ps=()
     read -r -a ps <"$W/$i.pipe" || true
-    s=${s//'||'/}; s=${s//'|&'/}; np=${s//[^|]/}
-    ((${#np} > 0 && ${#ps[@]} - 2 == ${#np})) && return 1
+    # 0.24.0: 字の | ではなく並びを数える（引用の中の | があっても、読めた並びは読めたと言う。pipe_left と同じ読み手）
+    # 0.24.0: pipelines are counted, not | characters; the same reader as pipe_left
+    ((${#ps[@]} > 2)) && pipe_seq "$t" "$((${#ps[@]} - 1))" && return 1
   fi
   return 0
 }
@@ -2692,15 +3007,38 @@ do_run() {
   # 返事: 言ってよい事を状態ごとに分ける。前の走りの結果を使った行は、今回の観測と混ぜない
   local done_=() noisy=() piped=() pipeleft=() kept=() sent=() stale=() failed=() skipped=() served=() rescued=() undone=() lines=() lits=() st txt k a s lj='' nl='' c x
   local cok=0 cerr=0 cun=0 csk=0 cres=0
-  # 拾い直し: 通らなかった行のうち、それを受け手にした !. / !| の行が ok で終わった物（通らなかったことは記録に残し、返事で名指す）
-  local -a RESCUER=() RESUNDO=()
-  for ((i = 0; i < N; i++)); do
+  # 拾い直しの算数（0.24.0）。書いた順にも、終わった順にも依らない:
+  #   通った(i) = 状態が ok か、拾えた(i)
+  #   拾えた(a) = a が err で、a を受け手にした @undo でない拾い直しの行 r に、通った(r) がある
+  #   戻した(a) = a が err で、a を受け手にした @undo の拾い直しの行 u に、通った(u) がある
+  # 拾い直しの行は必ず受け手より後ろに書くので、後ろから一度なめれば全部決まる（拾い直しの拾い直しにも同じ決まりで届く）。
+  # 走りが通らなかったと言うのは、拾えていない err が残った時だけ。戻しただけ（拾えていない）なら、通らなかったまま。
+  # 0.23.3 までは「最初に ok で終わった拾い直しの行」一つで決めていて、@undo の行を先に書くか後に書くかで終了コードが
+  # 変わり、拾い直しの拾い直しは受け手まで届かず、展開した行を拾い直しても中の行のせいで終了 1 のままだった
+  # Rescue arithmetic (0.24.0), independent of the written order and of the order in which steps finished:
+  #   passed(i)    = state is ok, or recovered(i)
+  #   recovered(a) = a is err and some non-@undo rescue r of a has passed(r)
+  #   undone(a)    = a is err and some @undo rescue u of a has passed(u)
+  # A rescue always follows its receiver, so one backward sweep settles every chain, rescues of rescues included.
+  # Up to 0.23.3 the first rescue that ended ok decided alone: writing the @undo step before or after a fallback
+  # changed the exit code, a rescue of a rescue never reached the first receiver, and a rescued expansion still
+  # exited 1 because of the steps inside it
+  local -a REC=() UND=() RECBY=() UNDBY=()
+  for ((i = N - 1; i >= 0; i--)); do
     ((RESC[i])) || continue
-    [[ $(<"$W/$i.state") == ok && -z ${RESCUER[RECV[i]]-} ]] && RESCUER[RECV[i]]=$NS${NAME[i]}
+    st=$(<"$W/$i.state")
+    [[ $st == ok || ( $st == err && -n ${REC[i]-} ) ]] || continue
+    d=${RECV[i]}
+    [[ $(<"$W/$d.state") == err ]] || continue
+    if ((${UNDO[i]-0})); then UND[d]=1 UNDBY[d]="$i ${UNDBY[d]-}"; else REC[d]=1 RECBY[d]="$i ${RECBY[d]-}"; fi
   done
-  # 0.18.0: @undo の拾い直しは、戻しただけ（元の仕事は終わっていない）。通らなかったまま数える
-  for ((i = 0; i < N; i++)); do ((RESC[i] && ${UNDO[i]-0})) && [[ $(<"$W/$i.state") == ok && ${RESCUER[RECV[i]]-} == "$NS${NAME[i]}" ]] && RESUNDO[RECV[i]]=1; done
+  # 走りの状態は、この記術の行だけで決める（展開の中の行は、展開した行の状態にもう入っている）:
+  #   bad = 拾えていない err の行の数 / unk = unknown の行の数（拾えた展開の中に残った未確認も数える）
+  # The run's state comes from this script's own lines (an expansion's inner lines already shape the expanding line):
+  #   bad = err lines that were not recovered / unk = unknown lines (and unknowns left inside a recovered expansion)
+  local bad=0 unk=0 cunin=0 cx_un cx_ui cx_a cx_b cx_c cx_d cx_e
   for ((i = 0; i < N; i++)); do
+    st=$(<"$W/$i.state")
     # 展開した行は、子の行を先に並べる（子が分けたまま。名前には「この行の名/」が付いている）
     # An expanded line lists its child's lines first, grouped as the child grouped them, already prefixed
     if [[ ${KIND[i]} == svar && -f $W/$i.x/.groups ]]; then
@@ -2708,15 +3046,25 @@ do_run() {
         case $c in
           done) done_+=("$x") ;; noisy) noisy+=("$x") ;; piped) piped+=("$x") ;; kept) kept+=("$x") ;; sent) sent+=("$x") ;;
           pipeleft) pipeleft+=("$x") ;;
-          stale) stale+=("$x") ;; failed) failed+=("$x") ;; skipped) skipped+=("$x") ;; served) served+=("$x") ;;
+          stale) stale+=("$x") ;; skipped) skipped+=("$x") ;; served) served+=("$x") ;;
+          # 0.24.0: 展開した行ごと拾えた時は、その中の通らなかった行も拾えた側に入る（行ごと別の道で済ませた）
+          # 0.24.0: when the expanding line was recovered, the steps inside that did not pass are covered by it
+          failed) if [[ -n ${REC[i]-} ]]; then msg rt_rescued_inside "$x" "$NS${NAME[i]}"; rescued+=("$MSG"); else failed+=("$x"); fi ;;
           rescued) rescued+=("$x") ;;
           undone) undone+=("$x") ;;
           literal) lits+=("$x") ;;
         esac
       done <"$W/$i.x/.groups"
       while IFS=$'\t' read -r x c; do [[ -n $x ]] || continue; jset k "$x"; lj+="$k:\"$c\","; nl+="$x"$'\t'"$c"$'\n'; done <"$W/$i.x/.lines"
+      # err が覆った子の unknown は、ここより外で拾い直されても残る。展開自身が unknown なら下で既に数える。
+      # An err can mask an unknown inside it. Carry that fact up even when the rescue is several scopes away.
+      # An expansion that is itself unknown is already counted below.
+      if [[ $st == err && -f $W/$i.x/.counts ]]; then
+        cx_un=0 cx_ui=0
+        read -r cx_a cx_b cx_c cx_un cx_d cx_e cx_ui <"$W/$i.x/.counts" || true
+        ((${cx_un:-0} + ${cx_ui:-0})) && ((unk += 1, cunin += 1))
+      fi
     fi
-    st=$(<"$W/$i.state")
     case $st in
       ok) ((cok++))
           if [[ -f $W/$i.reused ]]; then kept+=("$NS${NAME[i]}")
@@ -2724,12 +3072,17 @@ do_run() {
           elif piped_shape "$i"; then piped+=("$NS${NAME[i]}")
           else done_+=("$NS${NAME[i]}"); fi ;;
       # 前の結果のままの行は、どの行が走り直したせいかを名前で添える（関係の無さそうな行が unknown になった訳を、一目で読めるように）
-      unknown) ((cun++)); if [[ -f $W/$i.stale ]]; then msg rt_stale_item "$NS${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG")
+      unknown) ((cun++, unk += 1)); if [[ -f $W/$i.stale ]]; then msg rt_stale_item "$NS${NAME[i]}" "$(<"$W/$i.stale")"; stale+=("$MSG")
                elif [[ -f $W/$i.pipeleft ]]; then msg rt_pipe_left_item "$NS${NAME[i]}" "$(<"$W/$i.pipeleft")"; pipeleft+=("$MSG")
                else sent+=("$NS${NAME[i]}"); fi ;;
-      err) if [[ -n ${RESCUER[i]-} && -n ${RESUNDO[i]-} ]]; then ((cerr++)); msg rt_undone_item "$NS${NAME[i]}" "${RESCUER[i]}"; undone+=("$MSG")
-           elif [[ -n ${RESCUER[i]-} ]]; then ((cres++)); msg rt_rescued_item "$NS${NAME[i]}" "${RESCUER[i]}"; rescued+=("$MSG")
-           else ((cerr++)); failed+=("$NS${NAME[i]}"); fi ;; *) ((csk++)); skipped+=("$NS${NAME[i]}") ;;
+      err)
+        if [[ -n ${REC[i]-} ]]; then ((cres++))
+          for d in ${RECBY[i]}; do msg rt_rescued_item "$NS${NAME[i]}" "$NS${NAME[d]}"; rescued+=("$MSG"); done
+          for d in ${UNDBY[i]-}; do msg rt_undone_item "$NS${NAME[i]}" "$NS${NAME[d]}"; undone+=("$MSG"); done
+        elif [[ -n ${UND[i]-} ]]; then ((cerr++, bad += 1))
+          for d in ${UNDBY[i]}; do msg rt_undone_item "$NS${NAME[i]}" "$NS${NAME[d]}"; undone+=("$MSG"); done
+        else ((cerr++, bad += 1)); failed+=("$NS${NAME[i]}"); fi ;;
+      *) ((csk++)); skipped+=("$NS${NAME[i]}") ;;
     esac
     [[ -f $W/$i.stopped ]] && served+=("$NS${NAME[i]}")
     jset k "$NS${NAME[i]}"; lj+="$k:\"$st\","; nl+="$NS${NAME[i]}"$'\t'"$st"$'\n'
@@ -2761,11 +3114,13 @@ do_run() {
   local IFS=$'\n'; txt="${lines[*]}"; unset IFS
   [[ -z $txt ]] && { msg rt_empty_run; txt=$MSG; }
   local state=ok rc=0
-  if ((${#failed[@]} + ${#undone[@]})); then state=err rc=1; elif ((${#sent[@]} + ${#stale[@]} + ${#pipeleft[@]})); then state=unknown rc=3; fi
+  # 0.24.0: 状態は、拾えていない err の数と未確認の数だけで決める（並びにも、返事に何を並べたかにも依らない）
+  # 0.24.0: the state follows the counts of unrecovered err and of unknown, not what the reply happens to list
+  if ((bad)); then state=err rc=1; elif ((unk)); then state=unknown rc=3; fi
   if ((SUBDEPTH)); then
     # 親の svar の行が読む記録: 自分の行の数（状態ごと）・返事の文・分け方・名前ごとの状態
     # Records for the parent's svar line: own lines by state, the reply text, the groups, and every name's state
-    printf '%s %s %s %s %s %s\n' "$N" "$cok" "$cerr" "$cun" "$csk" "$cres" >"$W/.counts"
+    printf '%s %s %s %s %s %s %s\n' "$N" "$cok" "$cerr" "$cun" "$csk" "$cres" "$cunin" >"$W/.counts"
     printf '%s' "$txt" >"$W/.reply"
     printf '%s' "$nl" >"$W/.lines"
     { for x in "${done_[@]}"; do printf 'done\t%s\n' "$x"; done
@@ -2787,12 +3142,18 @@ do_run() {
   local -a said=(); local sc sx sj2='' sa2 sn2
   for ((i = 0; i < N; i++)); do
     if [[ ${KIND[i]} == svar && -f $W/$i.x/.said ]]; then
-      while IFS=$'\t' read -r sc sx; do [[ -n $sc ]] && said+=("$sc"$'\t'"$sx"); done <"$W/$i.x/.said"
+      while IFS=$'\t' read -r sc sx; do
+        [[ -n $sc ]] || continue
+        # 0.24.0: 拾えた展開の中の通らなかった行は、拾えた側の鍵に入る / inside a recovered expansion, failed becomes rescued
+        [[ $sc == failed && -n ${REC[i]-} ]] && sc=rescued
+        said+=("$sc"$'\t'"$sx")
+      done <"$W/$i.x/.said"
     fi
     case $(<"$W/$i.state") in
       ok) if [[ -f $W/$i.reused ]]; then sc=kept; elif noisy_ok "$i"; then sc=noisy; elif piped_shape "$i"; then sc=piped; else sc=done; fi ;;
       unknown) if [[ -f $W/$i.stale ]]; then sc=stale; elif [[ -f $W/$i.pipeleft ]]; then sc=pipeleft; else sc=sent; fi ;;
-      err) if [[ -n ${RESCUER[i]-} && -n ${RESUNDO[i]-} ]]; then sc=undone; elif [[ -n ${RESCUER[i]-} ]]; then sc=rescued; else sc=failed; fi ;;
+      err) if [[ -n ${REC[i]-} ]]; then [[ -n ${UND[i]-} ]] && said+=("undone"$'\t'"$NS${NAME[i]}"); sc=rescued
+           elif [[ -n ${UND[i]-} ]]; then sc=undone; else sc=failed; fi ;;
       *) sc=skipped ;;
     esac
     said+=("$sc"$'\t'"$NS${NAME[i]}")
@@ -2961,6 +3322,7 @@ main() {
   fi
   case ${1:-} in
     --version) echo "svar $SVAR_VERSION (bash $BASH_VERSION)"; exit 0 ;;
+    --langs) list_langs; exit 0 ;;
     -h|--help) show_help; exit 0 ;;
     '') if [[ -t 0 ]]; then show_help; exit 2; fi ;;   # 引数なし・標準入力が端末でなければ、bash と同じく標準入力を読む
   esac

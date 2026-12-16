@@ -1,3 +1,32 @@
+# Svar 0.24.0 validation
+
+Completed 2026-12-17. Interpreter SHA-256: `51c9ce8e3edeed67e960c7fa54c747ee7ffbc79c8ea8870c4c72fd27ddd76565`.
+
+| Suite | Windows Git Bash 5.3.15 | WSL Bash 5.3.9 |
+|---|---|---|
+| test | 418 passed, 0 failed, 3 skipped (script or sudo unavailable, ps newline condition absent, node quote condition absent) | 355 passed, 0 failed, 0 skipped |
+| laws | 32 runs passed | 32 runs passed |
+| langs | 87 checks passed (real tools: perl, pwsh, cmd, ts, java, tcl, awk, dash, sed) | 89 checks passed (real tools: ruby, perl, lua, java, awk, dash, c, cpp, rust, sed, jq) |
+| compat | 88 passed, 0 failed | 88 passed, 0 failed |
+| l4-io | 41 passed, 0 failed, 2 skipped (FIFO unavailable, POSIX symlink unavailable) | 49 passed, 0 failed, 0 skipped |
+| l4-resume | 104 passed, 0 failed | 104 passed, 0 failed |
+| l4-text | 8 passed, 0 failed | 8 passed, 0 failed |
+| nopython | 393 passed, 0 failed, 28 skipped (Python unavailable, script or sudo unavailable, ps newline condition absent, node quote condition absent) | 349 passed, 0 failed, 6 skipped (Python unavailable) |
+| service-cleanup | passed | passed |
+| launcher | passed | Windows only |
+
+The no-Python row reruns the main suite with Python commands returning exit 99.
+The sweep compared the normalized results of 404 scripts. Expected-run refusals flagged for review: Windows 0, WSL 0. No other comparison discrepancies were reported.
+
+- Windows Git Bash: 222/227 detected. Permitted survivors (5): `no_link`, `hello_no_sudo`, `sub_human_all_lines`, `hello_up_rename`, `hello_up_no_record`.
+- WSL: 212/227 detected. Permitted survivors (15): `notice_loud`, `wsl_argv`, `space_class`, `no_edge`, `no_native`, `no_hop`, `path_raw`, `clip_units`, `arr_copy`, `wpath_c`, `sub_human_all_lines`, `hello_up_rename`, `hello_up_no_record`, `native_noconv`, `pl_cmd_no_wrap`.
+
+The mutations ran in batches of four, each batch with its own record. On WSL the first 34 of the 57 batches ran one at a time; the remaining 23 ran as four parallel workers, each on a byte-identical copy of the frozen source (`bin/svar`, `tests/mutate.sh` and `tests/test.sh` were hashed against the original before the workers started). After the workers finished, the completion check was run again: every batch on both hosts present, and the mutation names in inventory order.
+
+The manual real-password test (`tests/hello-sudo.sh`) was not run.
+
+In matrix-06 the Windows launcher returned exit 2 (Missing actor) for a repair preview read from standard input. The test requested UTF-8 without a BOM. The original input bytes were not captured, so the cause remains unknown. The same candidate passed the launcher on retry in matrix-06-resume-01. The nine Windows suites that had already passed were carried forward with their original logs and checksums.
+
 # Svar 0.23.4 validation
 
 Measured 2026-12-17 with interpreter SHA-256 f018a1d75cd9192bc31383af02cf3f3bff797a317f98207f39cdebee8f19b6ce.

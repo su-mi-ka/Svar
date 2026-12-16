@@ -16,16 +16,19 @@ OUT=$(bash "$SVAR" --again "$prev" --as t "$T/self.sh"); RC=$?
 ok pure_again_self_bytes '((RC == 0)) && has "\"out\":\"# B\""'
 mkdir -p "$T/late-read" "$T/late-term"
 if mkfifo "$T/late-read/fifo" 2>/dev/null; then
-  (sleep 2; timeout 3 bash -c 'printf late > "$1" && touch "$2"' _ "$T/late-read/fifo" "$T/late-read/delivered") & writer=$!
+  # Opening the FIFO pairs the writer with the actual readiness reader. Start
+  # the delay at that handshake, independent of how long the CLI takes to boot.
+  timeout 30 bash -c 'exec 3>"$1" || exit 1; : >"$2"; sleep 3; printf late >&3 && : >"$3"' \
+    _ "$T/late-read/fifo" "$T/late-read/connected" "$T/late-read/delivered" & writer=$!
   cat >"$T/late-read/task.svar" <<'END'
 As t, plz.
-@timeout(0.3) @serve(read("fifo")) svc = sh("sleep 10")
+@timeout(1.5) @serve(read("fifo")) svc = sh("sleep 10")
 after = svc?.sh("touch ran")
 END
   OUT=$(bash "$SVAR" --in "$T/late-read" "$T/late-read/task.svar" 2>&1); RC=$?
   ok serve_read_deadline '((RC == 1)) && ! test -f "$T/late-read/ran" && ! has "No such file or directory"'
-  wait "$writer"
-  ok serve_read_was_bounded '! test -e "$T/late-read/delivered"'
+  writer_rc=0; wait "$writer" || writer_rc=$?
+  ok serve_read_was_bounded 'test -e "$T/late-read/connected" && ((writer_rc == 141 || writer_rc == 1)) && ! test -e "$T/late-read/delivered"'
 else
   ((SKIP++)); SKIPNOTE+=("FIFO unavailable (serve_read_deadline)")
 fi

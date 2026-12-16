@@ -17,10 +17,11 @@ into the language:
 - **A step can write the next steps.** `gen | svar()` runs the statements another step wrote as one more Svar, with the same checks, and its lines join the voices as `run/name`. Fixed scripts are read, nested ones too, before the first line runs.
 - **Human rights.** A person names themselves with `As NAME, plz.` like a program, then says `Hello, world`: sudo asks for the password at the terminal, and from that line on, children included, the reasons Svar asks a program for are not needed.
 - **A second run can reuse prior results.** `--again` keeps what was verified, re-checks what was only sent, and runs only what has to run.
+- **Other languages run the same way.** `ruby(...)`, `pwsh(...)`, `go(...)`, `c(...)` and thirty more follow the rules of `sh`, `py` and `node`: the code travels in a file, and the step reports the selected tool's exit code. For the C, C++ and Rust build entries, it reports the compiler's exit code if compilation fails and the executable's exit code otherwise (3.2; `svar --langs`).
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.23.4 (`bin/svar`).
+This document specifies Svar 0.24.0 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
@@ -51,7 +52,7 @@ The left of the last `|` (`pipe_known`; under Auto in 0.22.0, in every run since
 | A later command may stop reading early (`head`, `grep -q`, ...) | The left may have been cut off: `unknown` |
 | Standard error contains `Broken pipe` | The reader closed first (Python and Node report it instead of dying by SIGPIPE): not counted as a step that did not pass |
 | Any other command (`python`, `node`, `pytest`, `sh`, ...) | Nonzero (141, SIGPIPE, aside) is `err` |
-| The name cannot be read (a name decided at run time such as `$x`, a `\|` inside quotes or `$( )`, more than one pipeline in the text) | No guessing: `unknown`, as before |
+| The name cannot be read (a name decided at run time such as `$x`, more than one pipeline in the text) | No guessing: `unknown`, as before |
 | The name was a function or an alias when the line ended | Its exit status is not the command's: `unknown` |
 
 This reading does not depend on `--auto` (0.22.0 applied it only under Auto, so the same run had a different state with and without the flag). Expanded child scripts read the same way.
@@ -263,6 +264,7 @@ call = NAME("string")  |  NAME <<END ... END  |  NAME <<'END' ... END
 - `_` cannot be a name (it stands for the receiver).
 - A name cannot be given twice. Records are not overwritten.
 - A receiver, and every name read with `{name...}`, must be defined on an earlier line.
+- Blanks may surround a receiver's operator (`.` `?.` `!.` `|` `?|` `!|` `|*` `?|*`): `a ?. call` is the statement `a?.call`. For `.` and `?.` this holds since 0.24.0; until then the recognizer accepted the blanks and the reader refused them.
 
 ### 3.2 Calls
 
@@ -272,12 +274,77 @@ call = NAME("string")  |  NAME <<END ... END  |  NAME <<'END' ... END
 | `wsl`, `linux` | On Windows, runs bash inside WSL (`wsl.exe -e bash /mnt/.../file args...`). On Linux, the same as `sh` | same |
 | `py`, `python` | Runs Python. The source is written to a file (`python -X utf8 file`). Found through `SVAR_PYTHON` or `PATH` | same |
 | `node`, `js` | Runs Node. Found through `SVAR_NODE` or `PATH` | same |
+| `ruby`, `perl`, `pwsh`, `go`, `c` and the other languages of the table below | Runs the file with that language's command (0.24.0) | same |
 | `read`, `読む` | Reads a file | read-only |
 | `say`, `声` | Returns the string | read-only |
 | `write`, `書く` | Writes the block, or what is piped in, to the path (4.7) | reaches outside (writes a file) |
 | `svar`, `展開` | Runs Svar statements as one more Svar: a block, a string, or what is piped in (4.12) | may reach outside (read-only with `@pure`) |
 
-If Python or Node is not installed, only the lines that call it do not pass (exit code 127). Svar itself needs neither.
+If the command of a language is not installed, only the lines that call it do not pass (exit code 127). Svar itself needs none of them.
+
+**Other languages (0.24.0).** A step can be written in a language other than Bash, Python and Node: name the language as the call.
+
+```
+As Raphael, plz.
+sum = ruby("puts (1..10).sum")
+row = sum | awk("{ print \"total\", $1 }")
+built = c <<'END'
+#include <stdio.h>
+int main(void) { puts("built and run"); return 0; }
+END
+count = pwsh("Get-ChildItem | Measure-Object | ForEach-Object Count")
+```
+
+The rules are those of `sh`, `py` and `node`. The code always travels in a file, never as an argument. Standard input, pipes, `|*`, `@serve`, `@timeout`, `@expect`, `@reject`, `@verify`, `.again` and `{name.out}` work unchanged, and the step ends with the language's own exit code. Script arguments are not passed (only `sh` and `wsl` receive them), and `@strict` is for `sh` and `wsl` only. A body of comments only is refused before anything runs, by each language's own comment sign (`#` for `ruby`, `--` for `lua`, `//` for `go`, `::` for `cmd`).
+
+| Call | Aliases | File | How it runs (candidates are tried in this order) |
+|---|---|---|---|
+| `ruby` | `rb` | `.rb` | `ruby FILE` |
+| `perl` | `pl` | `.pl` | `perl FILE` |
+| `php` |  | `.php` | `php FILE` |
+| `lua` |  | `.lua` | `lua FILE` → `lua5.4 FILE` → `lua5.3 FILE` → `luajit FILE` |
+| `rscript` | `R` | `.R` | `Rscript FILE` |
+| `julia` | `jl` | `.jl` | `julia FILE` |
+| `pwsh` | `powershell`, `ps` | `.ps1` | `pwsh -NoLogo -NoProfile -NonInteractive -File FILE` → `powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File FILE` |
+| `cmd` | `bat` | `.cmd` | `cmd.exe /d /q /c FILE` → `cmd /d /q /c FILE` |
+| `deno` |  | `.ts` | `deno run -A FILE` |
+| `bun` |  | `.ts` | `bun run FILE` |
+| `ts` | `typescript` | `.ts` | `deno run -A FILE` → `bun run FILE` → `tsx FILE` → `node --experimental-strip-types FILE` |
+| `go` | `golang` | `.go` | `go run FILE` |
+| `java` |  | `.java` | `java FILE` |
+| `kotlin` | `kts` | `.kts` | `kotlinc -script FILE` → `kotlin FILE` |
+| `swift` |  | `.swift` | `swift FILE` |
+| `dart` |  | `.dart` | `dart run FILE` |
+| `cs` | `csharp` | `.csx` / `.cs` | `dotnet-script FILE.csx` → `csi FILE.csx` → `dotnet FILE.cs` (.NET SDK 10+) |
+| `fsharp` | `fsx` | `.fsx` | `dotnet fsi FILE` |
+| `haskell` | `hs` | `.hs` | `runghc FILE` → `runhaskell FILE` |
+| `ocaml` | `ml` | `.ml` | `ocaml FILE` |
+| `elixir` | `exs` | `.exs` | `elixir FILE` |
+| `nim` |  | `.nim` | `nim r --hints:off FILE` |
+| `zig` |  | `.zig` | `zig run FILE` |
+| `crystal` | `cr` | `.cr` | `crystal run FILE` |
+| `tcl` |  | `.tcl` | `tclsh FILE` |
+| `groovy` |  | `.groovy` | `groovy FILE` |
+| `scala` |  | `.scala` | `scala-cli run FILE` → `scala FILE` |
+| `awk` |  | `.awk` | `awk -f FILE` → `gawk -f FILE` |
+| `sed` |  | `.sed` | `sed -f FILE` |
+| `jq` |  | `.jq` | `jq -f FILE` |
+| `zsh` |  | `.zsh` | `zsh FILE` |
+| `fish` |  | `.fish` | `fish FILE` |
+| `dash` |  | `.sh` | `dash FILE` |
+| `ksh` |  | `.ksh` | `ksh FILE` |
+| `c` |  | `.c` | compile, then run what was built: `cc` → `gcc` → `clang` → `tcc` |
+| `cpp` | `cxx` | `.cpp` | compile, then run what was built: `c++` → `g++` → `clang++` |
+| `rust` | `rs` | `.rs` | compile, then run what was built: `rustc --edition 2021` |
+
+- **Naming the command.** `SVAR_<NAME>` (upper case: `SVAR_RUBY=/opt/ruby/bin/ruby`) gives the path of the command; the arguments of the first candidate are kept. The Microsoft Store stubs under `WindowsApps` are not counted as commands.
+- **`svar --langs`** prints this table and the commands found on this machine, one JSON object per language (`"found":null` means not installed). The parser, the runner and `--langs` read the same single table.
+- **`php`**: unless the body starts with `<?`, `<?php ` is put before it.
+- **`pwsh`**: runs with `pwsh` (7), else with `powershell` (5.1). Windows PowerShell 5.1 reads a script without a BOM as ANSI and writes in the console's code page, so the file gets a BOM and one statement before the body that makes the output UTF-8 and gives the console its code page back on exit. That statement is left out when the body starts with `using`, `param`, `#requires`, a block comment (`<#`), or a bracket (`[`, which can introduce a parameter attribute) (the output encoding is then PowerShell's default).
+- **`cmd`**: the script is written with CR LF. On Windows a wrapper switches the console to code page 65001, calls the script and puts the code page back, so the script's text and its output are UTF-8.
+- **`c`, `cpp`, `rust`**: compiled, then run. If the code does not compile, the compiler's exit code and text are the step's result.
+- **`ts`**: runs with the first of `deno`, `bun`, `tsx` and `node --experimental-strip-types` (Node 22.6 or later) that is installed.
+- **What was checked.** That every row and alias reaches its command with a file of the right suffix is checked with stand-in commands (`tests/langs.sh`). The languages that ran with their real commands are listed in [docs/VALIDATION.md](docs/VALIDATION.md); for the others only the wiring was checked.
 
 ### 3.3 Strings and blocks
 
@@ -364,7 +431,7 @@ line that runs it has human rights; an actor line that is not the first statemen
 ### 4.2 States
 
 1. Exit 0 is `ok`. Then `@expect` not matching, or `@reject` matching, makes it `err`.
-2. With `@timeout`, exit 124 (timeout) or 137 (forced termination) is `unknown`.
+2. With `@timeout`, a deadline that fired is `unknown`. A command that exits by itself with 124 or 137 before its deadline is `err` with that code (0.24.0; until then both were `unknown`). A quiet 137 with no exit record from the shell cannot be told from a monitor that disappeared, and stays `unknown`.
 3. Any other exit status is `err`.
 4. An `ok` line with `@verify` is read back. A read-back that does not exit 0 makes it `unknown`.
 
@@ -377,7 +444,7 @@ line that runs it has human rights; an actor line that is not the first statemen
 ### 4.4 Pipes
 
 `a | call` gives the whole standard output of `a` to the call as standard input. Nothing is quoted, spliced or
-truncated. `sh`, `wsl`, `py`, `node` and `write` can receive a pipe.
+truncated. Every call that runs code (`sh`, `wsl`, `py`, `node` and the languages of 3.2) and `write` can receive a pipe.
 
 ### 4.5 One run per line: `|*`
 
@@ -389,7 +456,7 @@ truncated. `sh`, `wsl`, `py`, `node` and `write` can receive a pipe.
 - No items: the line is `skipped`. Nothing ran, so nothing is called `ok`.
 - More than `SVAR_EACH_MAX` (256) items: the line is `err` and no item runs.
 - Any item that did not pass makes the line `err`; otherwise any timed-out item makes it `unknown`. `.again(n)` applies to each item.
-- Only `sh`, `wsl`, `py` and `node` can be run per line.
+- Only calls that run code (`sh`, `wsl`, `py`, `node` and the languages of 3.2) can be run per line.
 
 ### 4.6 Processes that stay: `@serve`
 
@@ -581,6 +648,27 @@ fetch = sh("curl -fsS https://example.invalid/data.json -o data.json")
 cached = fetch!.sh("cp cache/data.json data.json && echo 'used the cache after: {_.err}'")
 ```
 
+The arithmetic of rescue does not depend on the order in which the lines are written or finish (0.24.0):
+
+1. A line *passed* when it is `ok`, or when it was recovered.
+2. An `err` line is *recovered* when at least one of its rescues without `@undo` passed.
+3. An `err` line is *undone* when one of its `@undo` rescues passed. Unless it is also recovered, the run still exits 1. With both, the reply names both and the run exits 0.
+4. A rescue that does not pass can be rescued itself, and that reaches the first receiver: `a` did not pass, `r1 = a!....` did not pass, `r2 = r1!....` passed, so `a` and `r1` are both recovered.
+5. When a `svar` line (an expansion) is recovered, the steps inside it that did not pass are covered by it: the whole call was done another way. The reply names them ("x/c1 (inside "x", which a rescue step picked up)"); a step inside that an `@undo` rolled back stays under "undone" as well.
+6. An `unknown` left inside a recovered expansion keeps the run `unknown` (exit 3): a rescue only stands in for what is known not to have passed.
+
+Up to 0.23.3 the first rescue that ended `ok` decided alone: writing the `@undo` line before or after a fallback changed the exit code, a rescue of a rescue never reached the first receiver, and a recovered expansion still exited 1 because of the steps inside it.
+
+**Continuing after a recovery.** `a?.call` runs only when `a` is `ok`. A recovered `a` keeps its `err`, so `a?.` lines stay `skipped`: the rescue need not have rebuilt what `a` would have produced. To continue when "the step or its rescue passed", put both in one `svar` block and guard on that line. The block delimits the scope of the handler.
+
+```
+got = svar <<'END'
+fetch = sh("curl -fsS https://example.invalid/data.json -o data.json")
+cached = fetch!.sh("cp cache/data.json data.json")
+END
+report = got?.sh("python report.py data.json")
+```
+
 **Transactions: `@tx(group)`.** A `write` line in a group does not touch its file when it runs: its content is held.
 When every line of the group has ended, the group is settled. If all of them are `ok`, the held writes are put in
 place in the order they were written, each the usual way (a temporary file in the same directory, then a rename, then
@@ -656,6 +744,8 @@ Only groups present in this run are included.
 A line that exits 0 but writes to stderr, and has none of `@strict`, `@expect`, `@reject` or `@verify`, is still `ok` (the state and
 exit code do not change), but the reply does not put it under "Completed": a pipeline such as `grep x missing.log | wc -l` exits 0
 with the reason only on stderr. Add one of those marks to let Svar judge the line.
+
+Since 0.24.0 the last pipeline of an `sh` line is found by reading pipelines, not by counting `|` characters. A `|` inside quotes (`'a|b'`, `"a|b"`, `$'...'`), `$( )`, backticks, `( )`, `(( ))`, `[[ ]]`, a comment or the body of a here-document is not a pipeline of that shell, so the command on the left of `grep -E 'a|b' log | head` is read as `grep`. A script with two or more pipelines of two or more commands, a left side that starts with `( ... )` or `{ ...; }`, and a name known only at run time (`$x | ...`) are still not guessed: the line stays `unknown`.
 
 The agent says "done" only within this reply. `summary` holds `state` (`err` if any line is `err`, else `unknown` if
 any is `unknown`, else `ok`), `actor`, `shebang`, `impl` (the bash that ran Svar), `work`, `cwd`, `args`, `lines`
@@ -757,6 +847,7 @@ A command without @verify can be ok on exit 0. This does not independently prove
 | `SVAR_BRIEF` | 0 | `1` prints the brief reply (5.4), like `--brief` |
 | `SVAR_WSL_DISTRO` | (none) | Distribution for `wsl` (`wsl.exe -d`) |
 | `SVAR_PYTHON`, `SVAR_NODE` | (none) | Path of the interpreter for `py` and `node` |
+| `SVAR_<NAME>` (`SVAR_RUBY`, ...) | (none) | Path of the command for a language of 3.2 (the name in upper case) |
 | `TMPDIR` | `/tmp` | Where the work directory is created |
 
 Inside a `|*` item: `SVAR_ITEM`, `SVAR_INDEX`.
@@ -816,6 +907,8 @@ bash tests/l4-io.sh       # places, write, paths
 bash tests/l4-resume.sh   # --again
 bash tests/l4-text.sh     # line endings, clipping, arguments
 bash tests/nopython.sh    # the same fences where python cannot be called
+bash tests/laws.sh        # the laws of 12: order, handlers, wrapping, spacing, pipelines (0.24.0)
+bash tests/langs.sh       # every language of --langs, with stand-ins and with the real commands found here
 bash tests/mutate.sh      # break bin/svar one place at a time; every break has to turn a fence red
 ```
 
@@ -825,13 +918,15 @@ bash tests/mutate.sh      # break bin/svar one place at a time; every break has 
 
 Earlier releases' commands, counts and platform-specific skips are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 
+Svar 0.24.0 passed 418 main-suite checks on Windows Git Bash (3 skipped) and 355 on WSL (0 skipped). Windows passed 32 law runs and 87 language checks. WSL passed 32 law runs and 89 language checks. The sweep compared 404 scripts across both hosts. Of 227 mutations per host, Windows detected 222 and WSL detected 212. The manual real-password test (`tests/hello-sudo.sh`) was not run.
+
 The 0.23.0 interpreter (SHA-256 `d509263e9fe8c1034cc0a1c8b5e7e1f48b6bb6f2c9ecb386723f52c3be32b449`) passed `tests/test.sh` on Windows Git Bash (413 passed, 3 skipped) and WSL (350 passed). The WSL run with Python disabled passed 344 cases and skipped 6 Python cases. On WSL `compat.sh` (88), `l4-io.sh` (49), `l4-resume.sh` (104) and `l4-text.sh` (8) passed. Reading all 128 ASCII characters inside a string, raw and after a backslash: 0.22.0 refused the script for 119 characters after a backslash, turned `\/` `\b` `\f` `\r` into other characters, and dropped a NUL in the script silently. 0.23.0 refuses only NUL and a newline that ends the line inside a string (`tests/ascii.sh`). The 41 mutations of the 0.23.0 changes were each detected (WSL). The first run missed one, counting SIGPIPE as a step that did not pass: when the left command's name can be read, `pipe_known` also skips 141, so breaking one of the two guards did not show. A fence with an unreadable left name was added and the mutation run again.
 
 The 0.22.0 interpreter (SHA-256 `703d5fcc8f10f743327098be11973b58faf87d7631823754cfa5dbecfb10f2be`) passed `tests/test.sh` on Windows Git Bash (406 passed, 3 skipped) and WSL (343 passed). The WSL run with Python disabled passed 337 cases and skipped 6 Python cases. On WSL `compat.sh` (88), `l4-io.sh` (49), `l4-resume.sh` (104) and `l4-text.sh` (8) passed. Thirty-one mutations were each detected: fourteen of the two new rules, four of the opt-in Auto, and thirteen of the 0.16.0 pipe reading and the 0.21 Auto rules (WSL; `fix_default_off` first ended the suite silently under `set -e`, so the fence was made to stop with a name and the mutation was rerun on Windows).
 
 The 0.21.1 interpreter (`179701e`, SHA-256 `71f13fa643c168fea9a2e6ae691392bb4a97df80521a12d9160ff51e0fd1d5d4`) passed `tests/test.sh` on Windows Git Bash (403 passed, 3 skipped) and WSL (340 passed). The WSL run with Python disabled passed 334 cases and skipped 6 Python cases. On Windows one interactive check lacked its prerequisites and two native-argument corruption cases did not arise on this installation. The native launcher tests passed. The eight selected Auto mutations were each detected.
 
-Two limits were reproduced on 0.21.1. When an ordinary rescue and an `@undo` handler both succeed for the same step that did not pass, the summary selects the first successful handler in source order. Swapping them can change the process exit status between 1 and 0, even though the original step and both handlers have the same individual outcomes. A timed external command that exits with its own status 124 or 137 before its deadline is classified as `unknown`, the same observation reported on an actual timeout.
+Two limits were reproduced on 0.21.1. When an ordinary rescue and an `@undo` handler both succeed for the same step that did not pass, the summary selects the first successful handler in source order. Swapping them can change the process exit status between 1 and 0, even though the original step and both handlers have the same individual outcomes. A timed external command that exits with its own status 124 or 137 before its deadline is classified as `unknown`, the same observation reported on an actual timeout. Both are fixed in 0.24.0 (4.14 and 4.2).
 
 The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 
@@ -842,6 +937,20 @@ The native FIO tool contract is documented in [docs/TOOL.md](docs/TOOL.md).
 **Composition and effects.** A monadic reading helps explain one part of Svar: a named computation produces an outcome, and a later computation can use the value and context it receives. The choice between `.` and `?.` makes the continuation explicit; `!.` and `!|` select handlers for an observed `err`. For example, a handler can read the stderr of the line that did not pass or take an alternate action. An ordinary successful rescue can cover the step that did not pass in the final status while the source line retains its original `err`. An `@undo` handler records an attempt to put effects back. See section 4.14 for its status rules.
 
 This is a design interpretation. A shell call may already have changed files or sent data before returning `err` or `unknown`. Two steps whose declared dependencies are independent can still touch the same external resource. Their observable effects can depend on the chosen order. Svar does not establish a general monad-law proof or a guarantee that arbitrary shell effects commute.
+
+**Laws that are tested (0.24.0).** Each of the views above was written down as arithmetic that must not change when steps are swapped, wrapped or chained, and checked against the real interpreter (`tests/laws.sh`). Five places where the answer depended on the written order or on the shape of the text were found in the language and fixed.
+
+| View | Law (what `tests/laws.sh` checks) | Up to 0.23.3 |
+|---|---|---|
+| Partial order and lattice | Swapping a successful fallback and a successful `@undo` on the same failed step preserves both records, the summary state and the exit code | The first rescue that ended `ok` decided alone; swapping an `@undo` line and a fallback changed the exit code between 1 and 0 |
+| Trace theory | Lines that do not read each other give the same states when swapped, and when run one at a time (`SVAR_PAR=1`) | Held already (now a fence) |
+| Monads and effects | One table of receiver states (`ok`, `err`, `unknown`, `skipped`) against operators (`.`, `?.`, `!.`), the same with or without blanks | The recognizer accepted `a ?. call`, the reader refused it: two readers of one syntax disagreed |
+| Algebraic effects and handlers | A rescue is a handler. A rescue of a rescue reaches the first receiver. Wrapping a step in `svar` does not change what a rescue of it means. To continue outside a handler, delimit its scope with a `svar` block (4.14) | A rescue of a rescue did not reach the first receiver, and a recovered expansion still exited 1 |
+| Graph theory | Inserting spaces around a receiver operator preserves its dependency edge. The two scripts produce byte-identical `--plan` output | A spaced `?.` or `.` stopped parsing (exit 2) |
+| Program semantics | The last pipeline is found by reading pipelines, not by counting `\|` characters; a `\|` inside quotes, `$( )`, `(( ))`, `[[ ]]`, a comment or a here-document is not one | A quoted `\|` (`grep -E 'a\|b' log \| head`) made the reader give up and the line `unknown` (most of the unknown replies in 953 recorded runs of the author's agent had this shape) |
+| Category theory (unit, idempotence) | An empty script is `ok`; an expansion that generated nothing is `skipped`, never called `ok`; resuming a finished run again runs nothing again | Held already (now a fence) |
+
+The laws are finite examples run on the real interpreter, not a proof over all programs with arbitrary external commands. For each law a mutation of the interpreter (`law_*` in `tests/mutate.sh`) turns the fence red.
 
 - **rye-fences**: a fence that never runs is not green; a permission without a reason is a fence taken down; do not write as present what was only true once. In Svar: empty commands are refused, `@idem` and `@pure` need a reason, the reply is written from this run's observations, and the fences themselves are tested by breaking the interpreter.
 - **berylx**: compose first, run second; say what a step may touch; confirm a write by reading it back; after an unknown outcome, reconcile instead of sending again; commit only when the whole step succeeded; pick a step that did not pass up with its context; hold a resource. In Svar: `--plan`, `--graph`, `effect`, `@verify`, `--again`, `svar`, which composes a tree of scripts and reads the fixed parts of it before running any, `@tx`, `!.` / `!|` and `@hold`.
@@ -875,6 +984,7 @@ This is a design interpretation. A shell call may already have changed files or 
 | 0.23.2 | Words only, the rest of 0.23.1. The help text for the exit codes, the two Auto notes, the English messages that still said "failed", and both READMEs now say a step "did not pass". The author: an error or a nonzero exit is not a failure, it is a step toward passing. The state name `err`, the `said` keys and the exit codes do not change. |
 | 0.23.3 | Words only, what 0.23.2 left. The author found more: "failed" still left in the text, "be kind to people and AI" (The Blue Hearts). The `!.` line of the help, the comments inside the interpreter and the sentences of both READMEs that describe behaviour now say a step "did not pass". The state name `err`, the `said` keys (including `failed`), the exit codes and the message keys do not change. |
 | 0.23.4 | Three issues the author's agent (Fio) found while 0.24.0 was being checked. On Git Bash, a line whose `@timeout` ends in KILL no longer puts bash's job notice ("Killed", followed by a piece of Svar's own source) on Svar's stderr: Git Bash's `timeout` dies by KILL together with its child, and the shell running Svar reported it. The notice now stays in the record as `<n>.notice`; WSL's `timeout` does not die that way, so nothing changes there. The fence for a child that ignores TERM measures the line's own `started` and `ended` instead of whole seconds around the run (it did not pass at 3.6 seconds on a loaded machine). The fence for 0.18.1 no longer leaves the mutant Svar and its `sleep` running after a mutation run (one had been running for 34 hours): it kills Svar 10 seconds after TERM and cleans up on exit, also when `SVAR_FAIL_FAST` stops the suite early. New mutation: `notice_loud`. State names, exit codes and replies are unchanged. |
+| 0.24.0 | Three things, from the author's instruction to review Svar's own run logs from the views of category theory, semantics, monads and computational effects, partial orders and lattices, trace theory, algebraic effects and handlers, graph theory and program semantics, to support many programming languages, and to fix any defect of the language that is plain arithmetic. (1) The views became laws with a fence (`tests/laws.sh`), and five defects of arithmetic were fixed: the exit code depended on the written order of a rescue and an `@undo`; a rescue of a rescue did not reach the first receiver; a recovered expansion still exited 1; a spaced `?.` or `.` could not be read; a `|` inside quotes stopped the reading of the last pipeline. (2) A language table: `ruby`, `perl`, `php`, `lua`, `pwsh`, `cmd`, `go`, `java`, `c`, `cpp`, `rust` and others, 37 in all, run under the rules of `sh`, `py` and `node` (3.2, `svar --langs`). (3) The classification of timeouts found and fixed by another agent (GPT) was taken in: a timed command that exits by itself with 124 or 137 is `err`, not `unknown`. Merged with 0.23.0, whose exit record is followed by function and alias lines, the reading of 137 was off; it now reads the first line only. On an `@undo` inside a recovered expansion that agent's proposal (an outer fallback does not resolve a name inside: exit 1) and the handler reading (what did not pass inside a wrapped computation is handled by the outer handler: exit 0, the rollback still reported) differed; the handler reading was taken. |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License
