@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.23.3
+SVAR_VERSION=0.23.4
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -1242,6 +1242,10 @@ find_interp() {
   return 1
 }
 # run_call 種類 中身 置き場の頭 行の名 秒 [標準入力] [strict] [場所] — 境目を越えるのは道だけ。中身は必ずファイルで渡す
+# 0.23.4: 時間切れのある子は { ( … ) …; } 2>"$P.notice" で包む。Git Bash の timeout は KILL で子と自分ごと落ち、
+# 包まないと bash の「Killed」の知らせが svar の中身のコードごと svar の標準エラーへ出る。知らせは記録の .notice に残す
+# 0.23.4: children with a time limit are wrapped in { ( … ) …; } 2>"$P.notice". On Git Bash, timeout dies by KILL with its
+# child, and bash would print its "Killed" job notice, with svar's own source, on svar's stderr. The notice stays in the record
 run_call() {
   local kind=$1 arg=$2 P=$3 nm=$4 tmo=$5 inp=${6:-/dev/null} strict=${7:-0} dir=${8:-} rc
   : >"$P.err"
@@ -1254,7 +1258,7 @@ run_call() {
     say) printf '%s' "$arg" >"$P.out"; rc=0 ;;
     read) local reader; reader=(cat -- "$arg")
       [[ -n $tmo ]] && reader=(timeout -k 1 "$tmo" "${reader[@]}")
-      ( [[ -z $dir ]] || cd -- "$dir" || exit 126; "${reader[@]}" ) >"$P.out" 2>"$P.err"; rc=$? ;;
+      { ( [[ -z $dir ]] || cd -- "$dir" || exit 126; "${reader[@]}" ) >"$P.out" 2>"$P.err"; } 2>"$P.notice"; rc=$? ;;
     write)
       # 同じ場所に一時ファイルを書いてから置き換え、置いた物を読み戻して sha256 を照らす。合って初めて ok
       ( [[ -z $dir ]] || cd -- "$dir" || exit 126
@@ -1300,10 +1304,10 @@ run_call() {
       runner+=("$src" "${SARGS[@]}")
       [[ -n $tmo ]] && runner=(timeout -k 1 "$tmo" "${runner[@]}")
       rm -rf -- "$P.txup"
-      ( export MSYS_NO_PATHCONV=1; unset SVAR_IN
+      { ( export MSYS_NO_PATHCONV=1; unset SVAR_IN
         if [[ -n ${TX[hi]} ]]; then mkdir -p -- "$P.txup" && export SVAR_TX_UP=${TX[hi]} SVAR_TX_UP_DIR=$P.txup; fi
         if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi
-        exec "${runner[@]}" ) >"$P.sub" 2>"$P.err" </dev/null; rc=$?
+        exec "${runner[@]}" ) >"$P.sub" 2>"$P.err" </dev/null; } 2>"$P.notice"; rc=$?
       # 子の返事の文を、この行の出力にする（{名.out}）/ the child's reply text becomes this line's output
       local rp=''
       [[ -f $sw/.reply ]] && IFS= read -r -d '' rp <"$sw/.reply"
@@ -1344,11 +1348,11 @@ run_call() {
       # 0.16.0: 最後の | の左の終了コードを、BASH_ENV の EXIT の罠で読む（台本の字も行番号も変えない）
       # 0.16.0: an EXIT trap set through BASH_ENV records the last pipeline's exit codes (the script text is untouched)
       if [[ $kind == sh ]]; then rm -f -- "$P.pipe" "$P.pipeleft"; printf '%s\n' "$PIPE_ENV" >"$P.benv"; fi
-      ( [[ -z $dir ]] || cd -- "$dir" || exit 126
+      { ( [[ -z $dir ]] || cd -- "$dir" || exit 126
         export MSYS_NO_PATHCONV=1
         [[ $kind == sh ]] && export SVAR_USER_BASH_ENV=${BASH_ENV-} SVAR_PIPE_OUT=$P.pipe BASH_ENV=$P.benv
         if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi
-        exec "${runner[@]}" ) >"$P.out" 2>"$P.err" <"$inp"; rc=$?
+        exec "${runner[@]}" ) >"$P.out" 2>"$P.err" <"$inp"; } 2>"$P.notice"; rc=$?
       if [[ -s $P.err && -n $shown ]]; then local e; e=$(<"$P.err"); printf '%s\n' "${e//"$shown"/svar:$nm}" >"$P.err"; fi ;;
   esac
   printf '%s' "$rc" >"$P.code"

@@ -20,7 +20,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.23.3 (`bin/svar`).
+This document specifies Svar 0.23.4 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
@@ -874,6 +874,7 @@ This is a design interpretation. A shell call may already have changed files or 
 | 0.23.1 | Words only. The reply and the notes say a line "did not pass" instead of "failed" (Japanese: 通らなかった instead of 失敗した), in both languages. The author pointed out that "failed" makes an agent shrink, when usually a check or a compile simply did not pass. The state name `err`, the `said` keys and the exit codes do not change, so programs that read the JSON are not affected. |
 | 0.23.2 | Words only, the rest of 0.23.1. The help text for the exit codes, the two Auto notes, the English messages that still said "failed", and both READMEs now say a step "did not pass". The author: an error or a nonzero exit is not a failure, it is a step toward passing. The state name `err`, the `said` keys and the exit codes do not change. |
 | 0.23.3 | Words only, what 0.23.2 left. The author found more: "failed" still left in the text, "be kind to people and AI" (The Blue Hearts). The `!.` line of the help, the comments inside the interpreter and the sentences of both READMEs that describe behaviour now say a step "did not pass". The state name `err`, the `said` keys (including `failed`), the exit codes and the message keys do not change. |
+| 0.23.4 | Three issues the author's agent (Fio) found while 0.24.0 was being checked. On Git Bash, a line whose `@timeout` ends in KILL no longer puts bash's job notice ("Killed", followed by a piece of Svar's own source) on Svar's stderr: Git Bash's `timeout` dies by KILL together with its child, and the shell running Svar reported it. The notice now stays in the record as `<n>.notice`; WSL's `timeout` does not die that way, so nothing changes there. The fence for a child that ignores TERM measures the line's own `started` and `ended` instead of whole seconds around the run (it did not pass at 3.6 seconds on a loaded machine). The fence for 0.18.1 no longer leaves the mutant Svar and its `sleep` running after a mutation run (one had been running for 34 hours): it kills Svar 10 seconds after TERM and cleans up on exit, also when `SVAR_FAIL_FAST` stops the suite early. New mutation: `notice_loud`. State names, exit codes and replies are unchanged. |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

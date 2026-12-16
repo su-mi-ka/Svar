@@ -136,13 +136,17 @@ t1=$EPOCHREALTIME
 ok timeout_unknown '((RC == 3)) && field 待つ "時間切れ" && (( ${t1%.*} - ${t0%.*} < 4 ))'
 # TERM を無視する子も、@timeout の 1 秒後の KILL で止まる（timeout -k の役目。Windows の sleep は TERM だけで止まるので、
 # 上の柵では -k の有る無しが見えなかった・2026-12-13）
-t0=$EPOCHREALTIME
 run tmo_ign <<'E'
 As t, plz.
-@timeout(1) 粘る = sh("trap '' TERM; sleep 5")
+@timeout(1) 粘る = sh("trap '' TERM; sleep 8")
 E
-t1=$EPOCHREALTIME
-ok timeout_kills_term_ignoring_child '((RC == 3)) && field 粘る "時間切れ" && (( ${t1%.*} - ${t0%.*} < 4 ))'
+# 0.23.4: 行そのものの started と ended（小数）で測る。svar の起動の重さと、整数の秒への切り捨て（3.6 秒でも 4 と数えた）を入れない
+tmo_dur=-1
+[[ $(line_of 粘る) =~ \"started\":([0-9.]+).*\"ended\":([0-9.]+) ]] && tmo_dur=$(awk -v a="${BASH_REMATCH[1]}" -v b="${BASH_REMATCH[2]}" 'BEGIN { printf "%d", (b - a) * 1000 }')
+ok timeout_kills_term_ignoring_child '((RC == 3)) && field 粘る "時間切れ" && ((tmo_dur >= 0 && tmo_dur < 6000))'
+# 0.23.4: Git Bash の timeout は KILL で子と自分ごと落ちる。その時の bash の「Killed」の知らせ（svar の中身のコードを含む）を
+# svar の標準エラーへ出さない。知らせは記録の .notice に残る（WSL の timeout は自分では落ちないので、ここは Git Bash でだけ効く）
+ok timeout_kill_no_job_notice '! has "Killed"'
 # 印だけの行は次の文に付く（0.13.0）。印が続いても、間に空行や注釈があっても同じ文に付く
 run anno_own_line <<'E'
 As t, plz.
@@ -630,11 +634,12 @@ OUT=$(bash "$SVAR" --in "$T/ag" --again "$W2" "$T/ag.svar" 2>&1); RC=$?
 ok again_changed_line_reruns '((RC == 3)) && [[ $(wc -l <"$T/ag/cnt1") -eq 2 && $(wc -l <"$T/ag/cnt3") -eq 1 ]] && ! field 一 reused && field 三 "\"reused\":true" && field 三 "\"state\":\"unknown\"" && field 三 "上の行「一」が走り直した"'
 OUT=$(bash "$SVAR" --again "$T/nonexistent" "$T/ag.svar" 2>&1); RC=$?
 ok again_missing_refuses '((RC == 2)) && has "--again の置き場"'
+# 0.23.4: 重い機体では 1 秒のうちに bash が立ち上がって echo まで届かないことがあった（送った数を数える柵が揺れた）。時間切れの 3 秒に余裕を取り、sleep 8 で時間切れになることは変えない
 cat >"$T/un.svar" <<'E'
 As t, plz.
-@timeout(1) 送 = sh("echo s >> sent; sleep 3")
-@timeout(1) @verify(sh("test -e arrived")) 確 = sh("echo s >> sent_v; sleep 3")
-@idem("同じ行を足すだけで、何度やっても困らない") @timeout(1) 度 = sh("echo s >> sent_i; sleep 3")
+@timeout(3) 送 = sh("echo s >> sent; sleep 8")
+@timeout(3) @verify(sh("test -e arrived")) 確 = sh("echo s >> sent_v; sleep 8")
+@idem("同じ行を足すだけで、何度やっても困らない") @timeout(3) 度 = sh("echo s >> sent_i; sleep 8")
 E
 OUT=$(bash "$SVAR" --in "$T/ag" "$T/un.svar" 2>&1); RC=$?; W1=$(work_of)
 ok unknown_first '((RC == 3))'
@@ -1371,15 +1376,21 @@ cat >"$T/term181.svar" <<E
 As t, plz.
 a = sh("sleep 3$mk.5 | cat")
 E
+# 0.23.4: 柵が途中で抜けても（SVAR_FAIL_FAST の時・上限で止められた時）、この柵の sleep を残さない
+clean181() { local f; for f in $(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null); do f=${f#/proc/}; kill -KILL "${f%%/*}" 2>/dev/null; done; }
+trap clean181 EXIT
 bash "$SVAR" "$T/term181.svar" >"$T/term181.out" 2>&1 & sp=$!
 for ((k = 0; k < 100; k++)); do grep -lsaE "$re" /proc/[0-9]*/cmdline >/dev/null 2>&1 && break; sleep 0.1; done
 seen181=$k
-kill -TERM "$sp"; wait "$sp"; trc=$?
+kill -TERM "$sp"
+# 0.23.4: 止まらない svar（壊した写し）を、壊した写しの上限まで待たない。10 秒で KILL して trc を 137 にする
+for ((k = 0; k < 100; k++)); do kill -0 "$sp" 2>/dev/null || break; sleep 0.1; done
+kill -KILL "$sp" 2>/dev/null; wait "$sp"; trc=$?
 for ((k = 0; k < 50; k++)); do grep -lsaE "$re" /proc/[0-9]*/cmdline >/dev/null 2>&1 || break; sleep 0.1; done
 left181=$(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null | wc -l)
 OUT="seen=$seen181 rc=$trc left=$left181"
 ok term181_stops_lines '((seen181 < 100 && trc == 143 && left181 == 0))'
-for f in $(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null); do f=${f#/proc/}; kill -KILL "${f%%/*}" 2>/dev/null; done
+clean181; trap - EXIT
 printf '\n%s 通過 / %s 通らなかった / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"

@@ -1,3 +1,33 @@
+# Svar 0.23.4 validation
+
+Measured 2026-12-17 with interpreter SHA-256 f018a1d75cd9192bc31383af02cf3f3bff797a317f98207f39cdebee8f19b6ce.
+The Windows runs shared the machine with another, heavier verification run (the 0.24.0 candidate) and a Unity build,
+so the Windows timings below are from a loaded machine.
+
+| Suite | Windows Git Bash 5.3.15 | WSL Bash 5.3.9 |
+|---|---|---|
+| tests/test.sh | 413 passed, 1 did not pass (again_unknown_idem_resent), 3 skipped (run before the change to that test) | 351 passed, 0 did not pass, 0 skipped (after all changes) |
+| changed sections alone (TERM-ignoring child, the job notice, `--again` of unknown lines, 0.18.1 stop) | 7 passed | covered by tests/test.sh above |
+
+again_unknown_idem_resent did not pass on the loaded machine because the line's 1-second `@timeout` came before bash
+had started and run `echo`. The same script passed alone with both 0.23.3 and 0.23.4. The three lines of that test
+now use `@timeout(3)` and `sleep 8` (they still time out); the full Windows suite was not run again after that change.
+
+Mutations:
+- WSL, `SVAR_MUT="notice_loud timeout_no_kill term_leaves_lines again_resend again_all" bash tests/mutate.sh`: 4 red,
+  1 green (`notice_loud`, expected on Linux: WSL's `timeout` does not die with its child, so there is no notice to hide).
+- Windows, tests/mutate.sh: `notice_loud` red. `timeout_no_kill` reached the harness time limit (240 seconds) on the
+  loaded machine before its fence, and was not counted. The four mutations were then run against the changed sections
+  alone: `notice_loud`, `timeout_no_kill`, `term_leaves_lines` and `again_resend` were each red on the fence they target,
+  and no `sleep` of the 0.18.1 fence was left running.
+
+Not run for this release: tests/compat.sh, the l4 suites, tests/nopython.sh, tests/service-cleanup.sh,
+tests/serve-marks.sh, tests/sweep, and the full mutation set.
+
+Known limit: timeout_kills_term_ignoring_child still measures time (the line's own `started` and `ended`, under 6
+seconds). On a very heavily loaded Windows machine a normal run was measured at 13 seconds, so the fence can still fail
+there without a bug.
+
 # Svar 0.14.0 validation (partial, pushed for others to check)
 
 Measured 2026-12-14 with interpreter SHA-256 e8cdeaebba9842d47a3bd061a74b431bbf33eabe4c44ea3e947b9c1d729bd7df.
