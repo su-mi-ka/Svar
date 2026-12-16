@@ -363,7 +363,7 @@ As t, plz.
 E
 ok pipe_needs_runner '((RC == 2)) && has パイプ'
 
-# --- 0.7.0 @strict: パイプの途中の失敗で止まる ---
+# --- 0.7.0 @strict: パイプの途中で通らない命令があれば止まる ---
 run strict <<'E'
 As t, plz.
 @strict 厳 = sh("false | true; echo 走った")
@@ -723,7 +723,7 @@ SH
 @strict 厳 = sh("echo fine; echo note >&2")
 雑 = sh("echo note >&2")
 E
-# 0.23.0: 件 は grep が終了 2（読めないファイル）で落ちた | の左。grep の決まりで失敗と判じ、左の札で名指す（標準エラーの札ではない）
+# 0.23.0: 件 は grep が終了 2（読めないファイル）で落ちた | の左。grep の決まりで通らなかったと判じ、左の札で名指す（標準エラーの札ではない）
 ok reply_noisy_named '((RC == 1)) && field 件 "\"state\":\"err\"" && field 件 "最後の | の左の grep（終了 2）が通らなかった" && has "できたと言える: 静、条、厳" && has "終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: 雑"'
 # 0.23.0: Auto を入れても同じ（構文の直しではないので、旗で状態を変えない）
 OUT=$(bash "$SVAR" --auto "$T/noisy.svar" 2>&1); RC=$?
@@ -777,7 +777,7 @@ As t, plz.
 E
 ok each_retries_item '((RC == 0)) && [[ $(wc -l <"$T/site/n_p") -eq 1 && $(wc -l <"$T/site/n_q") -eq 2 ]]'
 
-# --- 長い出力は頭と尻を残す（失敗は尻に出る）・CRLF だけを LF にする（単独の CR は残す） ---
+# --- 長い出力は頭と尻を残す（通らなかった訳は尻に出る）・CRLF だけを LF にする（単独の CR は残す） ---
 OUT=$(printf 'As t, plz.\n長 = sh("printf HEAD; printf %%060d 0; printf TAIL")\n' >"$T/clip2.svar"; SVAR_MAX=20 bash "$SVAR" "$T/clip2.svar" 2>&1); RC=$?
 ok truncation_keeps_tail 'field 長 "\"out\":\"HEAD" && field 長 "TAIL\"" && field 長 "\"cut\":48"'
 printf 'As t, plz.\r\n書 = write("cr.bin") <<%sEND%s\r\na\rb\r\nEND\r\n' "'" "'" >"$T/cr.svar"
@@ -1293,7 +1293,7 @@ w18=$(printf '%s\n' "$OUT" | sed -n 's/.*"work":"\([^"]*\)".*/\1/p' | tail -1)
 : >"$T/after18b/go"
 OUT=$(bash "$SVAR" --in "$T/after18b" --again "$w18" "$T/after18b/a.svar"); RC=$?
 ok after18_again_scope '((RC == 0)) && has "\"done\":[\"x\",\"z\"]" && has "\"kept\":[\"y\"]"'
-# 3. @undo: 戻しただけの拾い直しは、走り全体を失敗のままにする。ふつうの拾い直しは今までどおり
+# 3. @undo: 戻しただけの拾い直しは、走り全体を通らなかったままにする。ふつうの拾い直しは今までどおり
 cat >"$T/undo18.svar" <<'E'
 As t, plz.
 m = sh("exit 3")
@@ -1380,7 +1380,7 @@ left181=$(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null | wc -l)
 OUT="seen=$seen181 rc=$trc left=$left181"
 ok term181_stops_lines '((seen181 < 100 && trc == 143 && left181 == 0))'
 for f in $(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null); do f=${f#/proc/}; kill -KILL "${f%%/*}" 2>/dev/null; done
-printf '\n%s 通過 / %s 失敗 / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
+printf '\n%s 通過 / %s 通らなかった / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"
 ((FAIL == 0)) || { printf '落ちた: %s\n' "${FAILED[*]}"; exit 1; }

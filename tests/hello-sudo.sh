@@ -107,5 +107,5 @@ cd "$R"
 leaks=$(grep -rlF -- "$HP" "$TMPDIR" 2>/dev/null | wc -l)
 jsonleaks=$(cat "$R"/out/*.raw | tr -d '\r' | grep '^{' | grep -cF -- "$HP")
 chk K_password_not_in_svar_records '((leaks == 0 && jsonleaks == 0))'
-printf '\n%s ok / %s failed\n' "$pass" "$fail"
+printf '\n%s ok / %s did not pass\n' "$pass" "$fail"
 ((fail == 0))

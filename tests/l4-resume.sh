@@ -264,5 +264,5 @@ run 1
 check 'mixed outcomes counted by category' voice_has mapped '"total":3,"ok":1,"err":1,"unknown":1'
 check 'err item identified' voice_has mapped '"index":1,"item":"bad","state":"err"'
 check 'unknown item identified' voice_has mapped '"index":2,"item":"timeout","state":"unknown"'
-printf 'l4-resume: %d passed, %d failed\n' "$pass" "$fail"
+printf 'l4-resume: %d passed, %d did not pass\n' "$pass" "$fail"
 (( fail == 0 ))

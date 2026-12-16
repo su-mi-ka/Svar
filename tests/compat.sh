@@ -72,5 +72,5 @@ done
 if [[ ${1-} != --pure ]]; then
   source "$here/compat/mixed.sh" || exit 2
 fi
-printf 'compat: %d passed, %d failed\n' "$passed" "$failed"
+printf 'compat: %d passed, %d did not pass\n' "$passed" "$failed"
 ((failed == 0))

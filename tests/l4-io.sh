@@ -235,5 +235,5 @@ SVAR
     fi
   done
 fi
-printf 'l4-io: %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
+printf 'l4-io: %d passed, %d did not pass, %d skipped\n' "$pass" "$fail" "$skip"
 ((fail == 0))

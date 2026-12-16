@@ -10,7 +10,7 @@
 #   svar - < 記術.svar      標準入力から
 #
 #   記術の一行: [印…] 名 = 呼び出し / 受け手.呼び出し / 受け手?.呼び出し / 受け手 | 呼び出し / 受け手 ?| 呼び出し
-#               / 受け手!.呼び出し / 受け手 !| 呼び出し（受け手が失敗した時だけ走る拾い直し）
+#               / 受け手!.呼び出し / 受け手 !| 呼び出し（受け手が通らなかった時だけ走る拾い直し）
 #     呼び出し: sh wsl(linux) py(python) node(js) read(読む) say(声) に ("文字") か <<区切り
 #     <<END は次の行から END だけの行までを渡し {名.out} を埋める。<<'END' は一字も変えない
 #     | は受け手の出力（全文）を標準入力へ渡す。印: @idem @pure @strict @timeout(秒) @expect @reject @verify
@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.23.2
+SVAR_VERSION=0.23.3
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -255,7 +255,7 @@ Script arguments are available to Bash blocks, sh and wsl.
   name = receiver | sh("command")     # | and ?| pipe its output
   name = receiver |* sh("command")    # |* and ?|* run once per nonempty line
   name = receiver | svar()            # run the statements another step wrote
-  name = receiver!.sh("command")      # !. and !| run only if the receiver failed
+  name = receiver!.sh("command")      # !. and !| run only if the receiver did not pass
 The ? forms require a successful receiver. Use {name.out} for text or
 {name.path} for the file containing the full output.
 Calls: sh, wsl, py, node, read, say, write, svar.
@@ -268,7 +268,7 @@ Annotations: @idem, @pure, @strict, @timeout, @expect, @reject, @verify,
 that is not ok loses only actor, effect, wave, started, ended and allow. Output
 read by later steps that all ended ok is replaced by its path.
 Exit codes: 0 success, 1 a step did not pass, 3 unconfirmed result, 2 invalid script
-or arguments, 4 argument integrity check or internal message catalog failure.
+or arguments, 4 argument integrity check or internal message catalog error.
 Environment: SVAR_AS SVAR_IN SVAR_LANG SVAR_MAX SVAR_PAR SVAR_EACH_MAX SVAR_BRIEF
              SVAR_SERVE_WAIT SVAR_WSL_DISTRO SVAR_PYTHON SVAR_NODE
              SVAR_EXPAND_DEPTH SVAR_EXPAND_MAX'
@@ -464,7 +464,7 @@ As 名前, plz. の後に Hello, world なら名前はそのまま、Hello, worl
   名 = 受け手 | sh("命令")     | と ?| で出力を標準入力へ
   名 = 受け手 |* sh("命令")    |* と ?|* で空でない行ごとに実行
   名 = 受け手 | svar()         ほかの行が書いた記術を、そのまま展開して走らせる
-  名 = 受け手!.sh("命令")      !. と !| は受け手が失敗した時だけ走る（拾い直し）
+  名 = 受け手!.sh("命令")      !. と !| は受け手が通らなかった時だけ走る（拾い直し）
 ? の付く形は受け手の成功が条件です。{名.out} は文字、{名.path} は全文のファイルの道です。
 呼び出し: sh wsl py node read say write svar
 印: @idem @pure @strict @timeout @expect @reject @verify @in @serve @hold(名) @tx(組) @after(名) @undo
@@ -486,7 +486,7 @@ case ${SVAR_LANG-} in ja|en) display_lang=$SVAR_LANG ;; esac
 if [[ $display_lang == ja ]]; then declare -n messages=MSG_JA; else declare -n messages=MSG_EN; fi
 msg_owner=$BASHPID
 catalog_failure() {
-  # Keep the failure visible even when the caller is a worker with redirected stderr.
+  # Keep the reason visible even when the caller is a worker with redirected stderr.
   if [[ $BASHPID != "$msg_owner" && -n ${W:-} && -d ${W:-} ]]; then
     printf '%s\n' "$1" >"$W/.message-error"
   fi
@@ -806,8 +806,8 @@ parse_stmt() {
             AFT[i]+=" ${IDX[$m]}"; [[ ${LINE:POS:1} == , ]] || break; ((POS++)); skip_ws; done
         fi
         want ')' ;;
-      # 0.18.0: @undo 拾い直しの行が、元の仕事をせずに戻すだけの時に付ける（拾えても走り全体は失敗のまま）
-      # 0.18.0: @undo marks a rescue that only undoes: the run still fails, because the work itself did not finish
+      # 0.18.0: @undo 拾い直しの行が、元の仕事をせずに戻すだけの時に付ける（拾えても走り全体は通らなかったまま）
+      # 0.18.0: @undo marks a rescue that only undoes: the run still does not pass, because the work itself did not finish
       undo) UNDO[i]=1 ;;
       *) fail2_msg "$LNO" parse_unknown_annotation "$m" ;;
     esac
@@ -1311,7 +1311,7 @@ run_call() {
     sh|wsl|py|node)
       local src=$P.cmd
       case $kind in py) src=$P.py ;; node) src=$P.js ;; esac
-      # @strict: 途中の失敗とパイプの途中の失敗で止まる（pytest | tail の 0 で失敗が隠れない）
+      # @strict: 途中の命令かパイプの途中の命令が通らなければ止まる（pytest | tail の 0 で赤が隠れない）
       if ((strict)); then printf 'set -euo pipefail\n%s\n' "$arg" >"$src"; else printf '%s\n' "$arg" >"$src"; fi
       local runner=(bash "$P.cmd") shown=$P.cmd
       # 名乗りの行が無いファイルは、写しではなく元の道で走らせる（エラーの文にも元の道が出る）
@@ -1363,7 +1363,7 @@ svar_native() { ( unset MSYS_NO_PATHCONV; exec "$@" ); }
 [[ -n $__svar_po ]] && trap '\''__svar_ps=("${PIPESTATUS[@]}" "$?"); { printf "%s\n" "${__svar_ps[*]}"; declare -F; alias -p; } >"$__svar_po" 2>/dev/null'\'' EXIT
 [[ -n $__svar_ub ]] && . "$__svar_ub"'
 # pipe_left 行 置き場の頭 — 終了 0 の sh の行で、最後に走った | の左のどれかが 0 以外（SIGPIPE の 141 は除く）で
-# 終わっていたら、ok と言わずに unknown にする（0.16.0）。失敗か grep の 0 件かは分からないので err にはしない。
+# 終わっていたら、ok と言わずに unknown にする（0.16.0）。通らなかったのか grep の 0 件なのかは分からないので err にはしない。
 # 成功の条件（@strict・@expect・@reject・@verify）を書いた行は、書いた条件で判じる
 # pipe_left LINE PREFIX — an sh line that exited 0 while a command on the left of its last pipeline did not
 # (141, SIGPIPE, aside) is unknown, not ok (0.16.0). Lines with a success condition are judged by it
@@ -1501,7 +1501,7 @@ pipe_seq() {
   ((${#el[@]} == want)) || return 1
   PSEQ=("${el[@]}")
 }
-# pipe_answers 名 — 終了 1 が「見つからない・違う」という答えで、2 以上が失敗の命令か（grep・diff・cmp・test など）
+# pipe_answers 名 — 終了 1 が「見つからない・違う」という答えで、2 以上が通らなかった印の命令か（grep・diff・cmp・test など）
 # pipe_answers NAME — commands whose exit 1 answers "none" or "different" while 2 or more is an error
 pipe_answers() {
   case $1 in
@@ -1515,7 +1515,7 @@ pipe_partial() {
   case $1 in ls|find|du|stat|file|locate|tree) return 0 ;; esac
   return 1
 }
-# pipe_closes 字 — 読み終える前に | を閉じうる命令か（head・grep -q など）。閉じられた左の終了は失敗と言えない
+# pipe_closes 字 — 読み終える前に | を閉じうる命令か（head・grep -q など）。閉じられた左の終了は、通らなかったとは言えない
 # pipe_closes TEXT — a command that may close the pipe before reading everything; the left's exit is then not a failure
 pipe_closes() {
   local a
@@ -1561,7 +1561,7 @@ pipe_known() {
       if [[ $s == 1 ]]; then ans+=${ans:+, }$MSG; else fail+=${fail:+, }$MSG; fi
       continue
     fi
-    # 一部だけ読めずに終わる命令（ls・find など）は、0 以外でも読めた分は本物。失敗とは言わない
+    # 一部だけ読めずに終わる命令（ls・find など）は、0 以外でも読めた分は本物。通らなかったとは言わない
     # commands that finish with partial results (ls, find, ...) may exit nonzero after useful output
     pipe_partial "$PNM" && return 1
     for ((j = k + 1; j < n; j++)); do pipe_closes "${PSEQ[j]}" && return 1; done
@@ -1980,7 +1980,7 @@ exec_line() {
   local g='?.' inp=/dev/null
   ((PIPE[i])) && g='?|'; ((EACH[i])) && g='?|*'
   ((PIPE[i])) && inp=$W/$r.out
-  # 拾い直しの !| は、受け手の標準エラー（失敗の文脈）を受け取る
+  # 拾い直しの !| は、受け手の標準エラー（通らなかった時の文脈）を受け取る
   ((PIPE[i] && RESC[i])) && inp=$W/$r.err
   # 同じ仕事かを後で比べるための写し（--again）。記術の字と、起こした場所と、渡した引数
   { printf '%s\0' "${NAME[i]}" "${KIND[i]}" "${ARG[i]}" "${BODY[i]}" "${BLINES[i]}" "${IN[i]}" "$SVAR_IN" "$PWD" \
@@ -1990,7 +1990,7 @@ exec_line() {
     for d in ${DEPS[i]}; do printf '%s\0' "${NAME[d]}"; done; } >"$P.tpl"
   put "$i" name "${NAME[i]}"
   if ((RESC[i])); then
-    # 拾い直すのは、失敗と決まった受け手だけ。送ったまで（unknown）は効いたかもしれないので、別の道で二度やらない
+    # 拾い直すのは、通らなかったと決まった受け手だけ。送ったまで（unknown）は効いたかもしれないので、別の道で二度やらない
     case $(<"$W/$r.state") in
       err) ;;
       unknown) msg rt_rescue_unknown "${NAME[r]}"; st=skipped reason=$MSG ;;
@@ -2069,7 +2069,7 @@ exec_line() {
   put "$i" t0 "$t0"; put "$i" t1 "$EPOCHREALTIME"
   put "$i" done 1
 }
-# line_lost 行 — 起こした行が、結果を残さずに終わった（殺された・内部の失敗）。ok とは言わない
+# line_lost 行 — 起こした行が、結果を残さずに終わった（殺された・内部の誤り）。ok とは言わない
 line_lost() {
   local i=$1 f
   check_msg_error
@@ -2082,7 +2082,7 @@ line_lost() {
   put "$i" state err; put "$i" reason "$MSG"; put "$i" t1 "$EPOCHREALTIME"
 }
 # noisy_ok 行 — ok の行が、標準エラーに何か書いていて、成功の条件（@strict・@expect・@reject・@verify）を一つも書いていないか。
-# 終了 0 でも、パイプの途中の失敗はここにしか出ない。返事で「できたと言える」に混ぜない（状態と終了コードは変えない）
+# 終了 0 でも、パイプの途中で通らなかった命令はここにしか出ない。返事で「できたと言える」に混ぜない（状態と終了コードは変えない）
 noisy_ok() {
   local i=$1 e
   [[ ${KIND[i]} == write || ${KIND[i]} == say || ${KIND[i]} == read || ${KIND[i]} == svar || -n ${SVK[i]} ]] && return 1
@@ -2093,7 +2093,7 @@ noisy_ok() {
   [[ $e == *[![:space:]]* ]]
 }
 # piped_shape 行 — sh・wsl の行が、| の後ろへ出力を流していて（|| と |& は数えない）、成功の条件を一つも書いていないか。
-# 終了コードは | のいちばん右の物になるので、左の失敗（pytest | tail の赤）はこの行の状態に出ない（0.15.0）
+# 終了コードは | のいちばん右の物になるので、左が通らなかったこと（pytest | tail の赤）はこの行の状態に出ない（0.15.0）
 # piped_shape LINE — an sh or wsl line that pipes into another command (not || or |&) and states no success condition.
 # The exit code is the rightmost command's, so a failure on the left (pytest | tail) does not show in the state (0.15.0)
 piped_shape() {
@@ -2144,7 +2144,7 @@ cp_tail() { # cp_tail 変数 文字 n — 尻から n 符号点
   done
   printf -v "$1" '%s' "${_s:_i}"
 }
-clip_field() { # clip_field 変数 行 欄 — 声に載せる形にする。長ければ頭と尻を残して真ん中を抜く（失敗は尻に出るので、尻を落とさない）
+clip_field() { # clip_field 変数 行 欄 — 声に載せる形にする。長ければ頭と尻を残して真ん中を抜く（通らなかった訳は尻に出るので、尻を落とさない）
   local v='' f=$W/$2.$3 n meta=''
   [[ -f $f ]] && v=$(<"$f")
   while [[ $v == *$'\r' || $v == *$'\n' ]]; do v=${v%?}; done
@@ -2367,7 +2367,7 @@ hold_drop() {
   return 0
 }
 # tx_settle — 組（@tx）の行が全部終わったら決める。全部 ok なら控えた write を書いた順に書く先へ置き、
-# 一つでも ok でなければ一つも書かない。置く途中で失敗したら、その後ろは書かない（どこで止まったかを名指す）
+# 一つでも ok でなければ一つも書かない。置く途中で置けなかったら、その後ろは書かない（どこで止まったかを名指す）
 tx_settle() {
   local g i bad stop dir st
   for g in "${!TXMEM[@]}"; do
@@ -2688,13 +2688,13 @@ do_run() {
   # 返事: 言ってよい事を状態ごとに分ける。前の走りの結果を使った行は、今回の観測と混ぜない
   local done_=() noisy=() piped=() pipeleft=() kept=() sent=() stale=() failed=() skipped=() served=() rescued=() undone=() lines=() lits=() st txt k a s lj='' nl='' c x
   local cok=0 cerr=0 cun=0 csk=0 cres=0
-  # 拾い直し: 失敗した行のうち、それを受け手にした !. / !| の行が ok で終わった物（失敗は記録に残し、返事で名指す）
+  # 拾い直し: 通らなかった行のうち、それを受け手にした !. / !| の行が ok で終わった物（通らなかったことは記録に残し、返事で名指す）
   local -a RESCUER=() RESUNDO=()
   for ((i = 0; i < N; i++)); do
     ((RESC[i])) || continue
     [[ $(<"$W/$i.state") == ok && -z ${RESCUER[RECV[i]]-} ]] && RESCUER[RECV[i]]=$NS${NAME[i]}
   done
-  # 0.18.0: @undo の拾い直しは、戻しただけ（元の仕事は終わっていない）。失敗のまま数える
+  # 0.18.0: @undo の拾い直しは、戻しただけ（元の仕事は終わっていない）。通らなかったまま数える
   for ((i = 0; i < N; i++)); do ((RESC[i] && ${UNDO[i]-0})) && [[ $(<"$W/$i.state") == ok && ${RESCUER[RECV[i]]-} == "$NS${NAME[i]}" ]] && RESUNDO[RECV[i]]=1; done
   for ((i = 0; i < N; i++)); do
     # 展開した行は、子の行を先に並べる（子が分けたまま。名前には「この行の名/」が付いている）
@@ -2895,7 +2895,7 @@ one_line() {
   if [[ -z $len && -z $sha && $ONWIN == 1 ]] && ((!from_stdin && !ARGV_OK)); then
     ((RECV_BYTES >= 8185)) && refuse rt_long_command "$RECV_BYTES"
   fi
-  # 行末の CRLF だけを LF にする（テキストモードの親が付けた CR。Linux の bash へ渡ると cd が失敗する。台帳 #12）。単独の CR は残す
+  # 行末の CRLF だけを LF にする（テキストモードの親が付けた CR。Linux の bash へ渡ると cd が通らない。台帳 #12）。単独の CR は残す
   if [[ $cmd == *$'\r\n'* ]]; then cmd=${cmd//$'\r\n'/$'\n'}; ONE_NORM=crlf; fi
   check_in
   empty_cmd "$kind" "$cmd" && fail2_msg 0 rt_empty_command

@@ -6,7 +6,7 @@ mkdir -p "$T/compose" && cd "$T/compose" || exit 2
 nth() { sed -n "${2}p" "$1" | tr -d '\r'; }   # nth ファイル 行番号
 pos() { grep -n -x -- "$2" "$1" | head -1 | cut -d: -f1; }  # pos ファイル 字 — その字の行が何行目か
 
-# --- 拾い直し: 失敗と決まった受け手だけを、失敗の文脈ごと受け取って別の道へ回す ---
+# --- 拾い直し: 通らなかったと決まった受け手だけを、その文脈ごと受け取って別の道へ回す ---
 run c_rescue <<'E'
 As t, plz.
 a = sh("echo boom >&2; exit 3")
@@ -114,7 +114,7 @@ ok graph_tx '((RC == 0)) && has "subgraph tx0[\"@tx(cfg)\"]" && has "L0 -- \"{}\
 OUT=$(bash "$SVAR" --graph "$T/c_alone.svar"); RC=$?
 ok graph_hold '((RC == 0)) && has "m<br/>sh<br/>@hold(*)"'
 
-# --- 展開の子で拾い直した行は、親の行の数に残り、親は失敗にしない ---
+# --- 展開の子で拾い直した行は、親の行の数に残り、親は通らなかったことにしない ---
 run c_expand <<'E'
 As t, plz.
 run = svar <<'END'
@@ -214,11 +214,11 @@ endcat = sh("echo a; echo b | cat")
 sigq = sh("echo '|' >/dev/null; seq 1 200000 | head -1")
 E
 ok pipe_left_unknown '((RC == 3)) && field gone "\"state\":\"unknown\"" && field gone "最後の | の左が終了 1 で終わった" && field two "\"state\":\"unknown\"" && has "でもよい）: gone（左が終了 1）、two（左が終了 1）"'
-# 0.23.0: 名を読めない左（引用の中の |）でも、SIGPIPE の 141 は失敗に数えない（名を読める左は pipe_known も外すので、こちらで見る）
+# 0.23.0: 名を読めない左（引用の中の |）でも、SIGPIPE の 141 は通らなかった数に入れない（名を読める左は pipe_known も外すので、こちらで見る）
 ok pipe_left_sigpipe 'field sig "\"state\":\"ok\"" && field sig "\"out\":\"1\"" && field sigq "\"state\":\"ok\""'
 ok pipe_left_env_clean 'field leak "\"out\":\"[][][]\"" && field nest "\"state\":\"ok\""'
 ok pipe_left_observed_done 'has "できたと言える: sig、fine、leak、nest、lastok、endcat" && has "でもよい）: sigq"'
-# 0.23.0: 名を読める左は、Auto に関わらず命令の決まりで判じる（false は失敗、SIGPIPE は失敗ではない）
+# 0.23.0: 名を読める左は、Auto に関わらず命令の決まりで判じる（false は通らない、SIGPIPE は通らなかったことにしない）
 for flag in --auto ''; do
 run c_pipe_known ${flag:+"$flag"} <<'E'
 As t, plz.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# python を呼べない環境で柵を回す。python3 / python / py を「呼ぶと失敗する物」に差し替える。
+# python を呼べない環境で柵を回す。python3 / python / py を「呼んでも通らない物」に差し替える。
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 D=$(mktemp -d "${TMPDIR:-/tmp}/nopy.XXXXXX")

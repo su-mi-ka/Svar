@@ -110,5 +110,5 @@ SVAR
 
 for c in script_crlf script_final_cr one_crlf one_final_cr one_c_crlf clipped_fields script_args reserved_arg; do check "$c"; done
 ((pass + fail > 0)) || { printf 'Unknown case %s\n' "$selection" >&2; exit 2; }
-printf 'l4-text: %d passed, %d failed\n' "$pass" "$fail"
+printf 'l4-text: %d passed, %d did not pass\n' "$pass" "$fail"
 ((fail == 0))
