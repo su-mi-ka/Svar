@@ -20,14 +20,14 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.21.1 (`bin/svar`).
+This document specifies Svar 0.22.0 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
 
 ### Preview and run repairs
 
-Running a Svar file or stdin applies parser-recognized syntax repairs by default. A clean script produces the usual execution records. If Svar corrects syntax, it adds a JSON Lines `repair` record with the physical line and rule for each applied change. The input file stays intact. Use `--no-auto` or `SVAR_AUTO=0` to require the original syntax. Explicit `--auto` turns repair on even with that environment setting.
+Running a Svar file or stdin with `--auto` (or `SVAR_AUTO=1`) applies parser-recognized syntax repairs before the run. Since 0.22.0 Auto is not the default (0.21.0 and 0.21.1 enabled it by default); without it Svar reads the original syntax. A clean script produces the usual execution records either way. If Svar corrects syntax, it adds a JSON Lines `repair` record with the physical line and rule for each applied change. The input file stays intact. `--no-auto` wins over `SVAR_AUTO=1`, and an explicit `--auto` wins over `SVAR_AUTO=0`.
 
 For clients that parse JSON Lines, each entry in the execution record's `repair.changes` contains `line`, `rule`, and `selected: true`. If Svar has recognized a repair and subsequently refuses the program before it starts, it reports `repair.action: "blocked"`. A syntax refusal exits 2. A refusal before any repair is recognized can have just an error record. The `"run"` action means execution setup succeeded. The test itself can still return a nonzero code and leave an `err` in the trace.
 
@@ -41,6 +41,21 @@ Use `svar --fix script.svar` to preview corrections and suggestions, with the so
 | `!\| undo = sh(...)` | A rescue requires a named receiver. Only its `err` enables the handler. | Bind this incomplete form to the immediately preceding named step using `!.`. No input is piped. |
 | `check = writeStep.sh(...)` | A dot waits for completion in any state. A success guard waits for `ok`. | Preview `?.` when the receiver may have side effects. Auto retains the original edge. |
 | `check = writeStep?.sh(...)` followed by `undo = check!.sh(...)` | Failure of the write skips the check. A skipped check never triggers its rescue. | Preview attaching the rescue to the earlier operation. Review which failure the handler should cover. |
+| `x = sh("grep '1\.2' log")` | Svar strings use JSON escapes (`\" \\ \n \t \r \/ \b \f \uXXXX`); `\.` is not one. Inside double quotes the shell keeps a backslash that escapes nothing. | Spell it `\\.` (rule `literal_backslash`), so the command receives `\.` as written. Strings in `@expect`, `@reject` and `@in` are repaired the same way. Expanded child scripts are not repaired. |
+| `n = sh("grep ERROR app.log \| wc -l")` | The exit code is that of `wc`, the rightmost command. Since 0.16.0 the left exit codes are read through a trap, but Svar could not tell a failure from `grep` finding nothing, so the line was `unknown`. | After the run, name the left command from the script text and judge it by that command's exit contract (rule `pipe_known`, table below). The script text and the run are unchanged. |
+
+The left of the last `|` (0.22.0, `pipe_known`). When an `sh` line exits 0 but a command on the left of the last pipeline it ran does not, Auto names that command from the script text and applies its exit contract. Lines with a success condition (`@strict`, `@expect`, `@reject`, `@verify`) are still judged by that condition.
+
+| Command on the left | Reading |
+|---|---|
+| `grep`, `rg`, `diff`, `cmp`, `test`, `expr`, `which`, `pgrep`, `git grep`, `git diff` and similar | Exit 1 answers "nothing found" or "different": `ok`, with the reason in `note`. Exit 2 or more is `err` |
+| `ls`, `find`, `du`, `stat` and similar | They may print what they could read and still exit nonzero: `unknown`, as before |
+| A later command may stop reading early (`head`, `grep -q`, ...) | The left may have been cut off: `unknown` |
+| Standard error contains `Broken pipe` | The reader closed first (Python and Node report it instead of dying by SIGPIPE): not a failure |
+| Any other command (`python`, `node`, `pytest`, `sh`, ...) | Nonzero (141, SIGPIPE, aside) is `err` |
+| The name cannot be read (a name decided at run time such as `$x`, a `\|` inside quotes or `$( )`, more than one pipeline in the text) | No guessing: `unknown`, as before |
+
+Without Auto (the default, or `--no-auto`) the 0.21.1 reading (`unknown`) remains. Expanded child scripts keep it too.
 
 A write’s exit status describes the whole step. Earlier changes made inside a Python or shell call can survive a later failure. Put recovery on the step whose effects it can reverse. If a later check also needs recovery, give that case its own handler. A failed read-back is `unknown` and does not select an error rescue.
 
@@ -50,7 +65,7 @@ To check a normalization on a deterministic example, apply the reported executio
 
 ### Develop with a failing test, then resume
 
-In an empty directory, save the following as `development.svar`. This example uses Bash, Svar 0.21.1 on `PATH`, and Python 3. The index step appends a line to a file, so its contents will tell you how many times that step actually ran.
+In an empty directory, save the following as `development.svar`. This example uses Bash, Svar 0.22.0 on `PATH`, and Python 3. The index step appends a line to a file, so its contents will tell you how many times that step actually ran.
 
 ```svar
 As Author, plz.
@@ -73,7 +88,7 @@ printf '41\n' > sample.txt
 svar --auto --plan development.svar
 svar --auto --graph development.svar
 status=0
-svar development.svar > first.jsonl || status=$?
+svar --auto development.svar > first.jsonl || status=$?
 printf 'First exit: %s\n' "$status"
 ```
 
@@ -84,7 +99,7 @@ Correct the input and resume from the directory named in the first run's final J
 ```bash
 previous=$(python3 -c 'import json; print(json.loads(open("first.jsonl", encoding="utf-8").readlines()[-1])["summary"]["work"])')
 printf '42\n' > sample.txt
-svar --again "$previous" development.svar > second.jsonl
+svar --auto --again "$previous" development.svar > second.jsonl
 wc -l < index.log
 ```
 
@@ -529,7 +544,7 @@ Svar reads the named steps and their dependencies before execution. The same pro
 | Resume | `svar --again WORK FILE` | Another execution using the earlier evidence and reuse rules |
 | Graph | `svar --auto --graph FILE` | A Mermaid diagram of nodes and dependency edges |
 
-Plan and graph leave the steps unexecuted. The execution examples assume the default Auto setting. Plain `--plan` and `--graph` check the original syntax, so they can refuse a script that the default runner accepts. `--fix` also proposes changes requiring author review. Its proposed plan can differ from the plan selected for execution. The human reply summarizes observed outcomes from a run.
+Plan and graph leave the steps unexecuted. The execution examples pass `--auto`. Plain `--plan` and `--graph` check the original syntax, so they can refuse a script that the Auto runner accepts. `--fix` also proposes changes requiring author review. Its proposed plan can differ from the plan selected for execution. The human reply summarizes observed outcomes from a run.
 
 **Resources: `@hold(name, ...)`.** Lines that hold the same name never run at the same time; other lines still run
 alongside. `@hold(*)` holds everything: the line waits until nothing else runs, nothing starts while it runs, and the
@@ -726,7 +741,7 @@ A command without @verify can be ok on exit 0. This does not independently prove
 | Name | Default | Meaning |
 |---|---|---|
 | `SVAR_AS` | (none) | Actor, when the script has no actor line and `--as` is not given |
-| `SVAR_AUTO` | enabled | Set to `0` to disable implicit repair for file and stdin runs. Explicit `--auto` takes precedence. |
+| `SVAR_AUTO` | `0` | Set to a nonzero value such as `1` to run files and stdin as if `--auto` were given (off by default since 0.22.0). `--no-auto` and an explicit `--auto` take precedence. |
 | `SVAR_IN` | (none) | Same as `--in` |
 | `SVAR_LANG` | from the locale | Language of notes, the reply and `--help`: `en` or `ja`. `--lang en\|ja` sets it too (0.18.0) |
 | `SVAR_PAR` | 16 | Lines (and `\|*` items) running at the same time |
@@ -806,6 +821,8 @@ bash tests/mutate.sh      # break bin/svar one place at a time; every break has 
 
 Earlier releases' commands, counts and platform-specific skips are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 
+The 0.22.0 interpreter (SHA-256 `703d5fcc8f10f743327098be11973b58faf87d7631823754cfa5dbecfb10f2be`) passed `tests/test.sh` on Windows Git Bash (406 passed, 3 skipped) and WSL (343 passed). The WSL run with Python disabled passed 337 cases and skipped 6 Python cases. On WSL `compat.sh` (88), `l4-io.sh` (49), `l4-resume.sh` (104) and `l4-text.sh` (8) passed. Thirty-one mutations were each detected: fourteen of the two new rules, four of the opt-in Auto, and thirteen of the 0.16.0 pipe reading and the 0.21 Auto rules (WSL; `fix_default_off` first ended the suite silently under `set -e`, so the fence was made to fail by name and the mutation was rerun on Windows).
+
 The 0.21.1 interpreter (`179701e`, SHA-256 `71f13fa643c168fea9a2e6ae691392bb4a97df80521a12d9160ff51e0fd1d5d4`) passed `tests/test.sh` on Windows Git Bash (403 passed, 3 skipped) and WSL (340 passed). The WSL run with Python disabled passed 334 cases and skipped 6 Python cases. On Windows one interactive check lacked its prerequisites and two native-argument corruption cases did not arise on this installation. The native launcher tests passed. The eight selected Auto mutations were each detected.
 
 Two limits were reproduced on 0.21.1. When an ordinary rescue and an `@undo` handler both succeed for the same failed step, the summary selects the first successful handler in source order. Swapping them can change the process exit status between 1 and 0, even though the original step and both handlers have the same individual outcomes. A timed external command that exits with its own status 124 or 137 before its deadline is classified as `unknown`, the same observation reported on an actual timeout.
@@ -846,6 +863,7 @@ This is a design interpretation. A shell call may already have changed files or 
 | 0.18.1 | A Svar stopped with TERM, INT or HUP also stops the lines that are still running, with their children (found when a harness timed Svar out on Git Bash: `find | xargs grep` kept running for minutes after Svar had exited 143). The descendants are found from `/proc/*/stat`, which Linux, Cygwin and MSYS all have. `wsl` lines stop `wsl.exe`; what runs inside WSL may outlive it |
 | 0.18.2 | Five issues found in a lecture on 0.18.1. A held name with `$` in it no longer fails the run silently after `--plan` accepted it (`unset "HELD[$h]"` expanded the key twice). An `@hold(*)` line waiting for its receiver is no longer overtaken by the lines written after it. Interleaved `@tx` groups that wait on each other in a cycle are refused before anything runs, naming the cycle (they ended with lines that left no result). `--graph` and `--plan` show every line a Bash chunk waits for, and a line below a chunk shows the chunk. A fixed `svar` child's held names are held by the line that calls it, like `@tx` since 0.18.0 |
 | 0.18.0 | Six fixes found by building ten tools with Svar. `svar_path` and `svar_native` in `sh` lines for Windows programs (children keep `MSYS_NO_PATHCONV=1`, so `curl -o /dev/null` ended with 23 and `git init /tmp/x` made `C:\tmp\x`). `@after(name, ...)` waits for lines that are not read, and under `--again` sees only their effects (a named line never waited for the line above it, and `--again` ran every read-only line below any line that ran again). `@undo` on a rescue: a rollback that succeeds no longer turns a failed run into exit 0. `@tx` across `svar` lines: a child's group of the same name hands its writes to the parent. `summary.said` (the reply's groups as keys, also in the brief reply) and `--lang`: the text follows the locale, and a check that read it broke between Git Bash and WSL |
+| 0.22.0 | Two Auto repairs, both from the ways the author's agent (Fio) stumbled in 98 runs after Auto became the default, while Auto repaired nothing: 3 scripts with a backslash in a string never ran, and 6 lines reported a failure on the left of a pipe only as `unknown` or a note. `literal_backslash` spells an unknown escape `\X` as `\\X`, so the command receives `\X` (the double-quoted shell rule). `pipe_known` names the command on the left of the last `|` from the script text and applies its exit contract; when the name cannot be read it does not guess and the line stays `unknown`. Several `--fix` edits on one line land in the right place whatever their order, and Auto no longer stops a run when a column cannot be mapped (it reports only line numbers). By the author's decision Auto is no longer the default: `--auto` or `SVAR_AUTO=1` turns it on, because while it was the default almost no run needed a repair |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

@@ -183,7 +183,8 @@ E
 ok tx_alone_waits_for_all '((RC == 0)) && field late "\"out\":\"new\\nnew\"" && [[ $(cat out/s.txt) == new ]]'
 
 # --- 0.15.0: 終了 0 でも、| の後ろに終了コードが隠れる行は「できたと言える」に混ぜない ---
-run c_piped <<'E'
+# 0.22.0: 古い読み（unknown）は --no-auto で確かめる。Auto の読みは下の pipe_known_* が見る
+run c_piped --no-auto <<'E'
 As t, plz.
 hidden = sh("false | tail -1")
 seen = sh("echo fine")
@@ -200,7 +201,7 @@ E
 ok reply_piped_named '((RC == 3)) && field hidden "\"state\":\"unknown\"" && has "できたと言える: seen、strict、ex、alt" && has "| の左の失敗はこの行の状態に出ない" && has "でもよい）: multi、blk" && has "hidden（左が終了 1）"'
 
 # --- 0.16.0: sh の行は BASH_ENV の EXIT の罠で、最後の | の終了コードを読む。終了 0 でも左が落ちていれば ok と言わない ---
-run c_pipe_left <<'E'
+run c_pipe_left --no-auto <<'E'
 As t, plz.
 gone = sh("false | tail -1")
 sig = sh("seq 1 200000 | head -1")
@@ -215,6 +216,10 @@ ok pipe_left_unknown '((RC == 3)) && field gone "\"state\":\"unknown\"" && field
 ok pipe_left_sigpipe 'field sig "\"state\":\"ok\"" && field sig "\"out\":\"1\""'
 ok pipe_left_env_clean 'field leak "\"out\":\"[][][]\"" && field nest "\"state\":\"ok\""'
 ok pipe_left_observed_done 'has "できたと言える: sig、fine、leak、nest、lastok、endcat"'
+# 0.22.0: Auto は最後の | の左の命令を台本の字から名指し、命令の決まりで判じる（false は失敗、SIGPIPE は失敗ではない）
+OUT=$(bash "$SVAR" --auto "$T/c_pipe_left.svar" 2>&1); RC=$?
+ok pipe_known_failed '((RC == 1)) && field gone "\"state\":\"err\"" && field gone "最後の | の左の false（終了 1）が失敗した" && field two "\"state\":\"err\"" && has "失敗した: gone、two"'
+ok pipe_known_rest 'field sig "\"state\":\"ok\"" && has "できたと言える: sig、fine、leak、nest、lastok、endcat"'
 printf 'FROMENV=from-user-env\n' >"$T/compose/uenv.sh"   # export しない（svar 自身が読んだ値は子へ渡らない）
 BASH_ENV=$T/compose/uenv.sh run c_user_env <<'E'
 As t, plz.

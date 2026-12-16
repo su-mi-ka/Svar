@@ -57,7 +57,11 @@ for view in --plan --graph; do
 done
 [[ ! -e started && ! -e repaired && ! -e unconditional && ! -e misplaced ]] || fail 'observation ran steps'
 cmp -s input original || fail 'observation changed input'
-run input > actual || fail 'default file run'
+# 0.22.0: Auto is opt-in. Without --auto or SVAR_AUTO=1 the original syntax is required
+reject input; no_repair result
+SVAR_AUTO=0 reject input; no_repair result
+SVAR_AUTO=1 reject --no-auto input; no_repair result
+run --auto input > actual || fail 'auto file run'
 [[ -e repaired && -e unconditional && ! -e misplaced ]] || fail 'auto chose wrong execution path'
 if [[ ! -e started ]]; then
   # The no-Python suite deliberately makes every interpreter exit with an error.
@@ -75,10 +79,16 @@ first = sh("exit 1")
 !| recover = sh("echo recovered > stdin-ran")
 SVAR
 compact='{"repair":{"mode":"auto","action":"run","changes":[{"line":3,"rule":"orphan_rescue","selected":true}]}}'
-for entry in default explicit; do
+# Without Auto an orphan rescue is a plain bash line again: it fails as bash, unrepaired
+rm -f stdin-ran
+rc=0; run - < safe-stdin > actual || rc=$?
+[[ $rc == 1 && ! -e stdin-ran ]] || fail "default stdin repaired ($rc)"
+no_repair actual
+for entry in env explicit; do
   rm -f stdin-ran
-  if [[ $entry == default ]]; then run < safe-stdin > actual
-  else SVAR_AUTO=0 run --auto - < safe-stdin > actual; fi
+  # A failing run must reach the named check below, not end the suite silently under set -e
+  if [[ $entry == env ]]; then SVAR_AUTO=1 run < safe-stdin > actual || true
+  else SVAR_AUTO=0 run --auto - < safe-stdin > actual || true; fi
   [[ -e stdin-ran ]] && grep -Fxq "$compact" actual || fail "$entry stdin repair"
   if grep -Eq '"source":|"plan":|Left for review' actual; then fail "$entry stdin was verbose"; fi
 done
@@ -145,7 +155,7 @@ SVAR
 for mode in '' --fix --auto; do
   reject ${mode:+"$mode"} - < invalid
   if [[ -n $mode ]]; then reject "$mode" -c 'touch checked-too-early'; fi
-  printf 'As t, plz.\n!| bad = sh("true")\n' | reject ${mode:+"$mode"} -
+  if [[ -n $mode ]]; then printf 'As t, plz.\n!| bad = sh("true")\n' | reject "$mode" -; fi
 done
 cat > blocked <<'SVAR'
 As t, plz.
@@ -153,7 +163,7 @@ first = sh("touch checked-too-early")
 !| recover = sh("exit 0")
 @strict bad = node("true")
 SVAR
-reject blocked
+reject --auto blocked
 grep -Fxq "${compact/\"run\"/\"blocked\"}" result || fail 'partial repair reported as executed'
 cat > child-strict <<'SVAR'
 As t, plz.
@@ -169,8 +179,8 @@ for view in --plan --graph; do
 done
 mkdir empty-resume
 for preflight in missing-resume empty-resume missing-tmp; do
-  if [[ $preflight == missing-tmp ]]; then TMPDIR="$work/missing-tmp" reject strict
-  else reject --again "$preflight" strict; fi
+  if [[ $preflight == missing-tmp ]]; then TMPDIR="$work/missing-tmp" reject --auto strict
+  else reject --auto --again "$preflight" strict; fi
   grep -Fxq '{"repair":{"mode":"auto","action":"blocked","changes":[{"line":3,"rule":"strict_python","selected":true}]}}' result ||
     fail "$preflight reported a repair as executed"
   [[ $(grep -c '^{"repair":' result) == 1 ]] || fail "$preflight reported a repair more than once"
@@ -183,9 +193,82 @@ after = sh("touch checked-too-early")
 SVAR
 nt=(); type -P setsid >/dev/null && nt=(setsid -w)
 rc=0
-timeout -k 2 20 "${nt[@]}" bash "$svar" human </dev/null > result 2>&1 || rc=$?
+timeout -k 2 20 "${nt[@]}" bash "$svar" --auto human </dev/null > result 2>&1 || rc=$?
 [[ $rc == 2 && ! -e checked-too-early ]] || fail 'noninteractive human check'
 grep -Fxq '{"repair":{"mode":"auto","action":"blocked","changes":[{"line":3,"rule":"strict_python","selected":true}]}}' result || fail 'human check reported as executed'
 run --fix human </dev/null > proposal || fail 'noninteractive preview'
 grep -Fq '"plan":' proposal && [[ ! -e checked-too-early ]] || fail 'preview authentication or execution'
+
+# 0.22.0 literal_backslash: an unknown string escape keeps its backslash, as in a double-quoted shell word.
+# The @expect line tells a kept backslash from a dropped one: without it, ^1.2$ would accept 1x2.
+rm -f checked-too-early
+cat > slash <<'SVAR'
+As t, plz.
+kept = sh("printf '%s\n' 'a\|b' 'c\.d'")
+@expect("^1\.2$") loose = sh("echo 1x2")
+@expect("^4\.2$") @strict exact = py("print('4.2')")
+SVAR
+cp slash slash-original
+reject slash; no_repair result
+rc=0; run --auto slash > actual || rc=$?
+[[ $rc == 1 ]] || fail "literal_backslash run exit $rc"
+grep -Fxq '{"repair":{"mode":"auto","action":"run","changes":[{"line":2,"rule":"literal_backslash","selected":true},{"line":2,"rule":"literal_backslash","selected":true},{"line":3,"rule":"literal_backslash","selected":true},{"line":4,"rule":"literal_backslash","selected":true},{"line":4,"rule":"strict_python","selected":true}]}}' actual || fail 'literal_backslash report'
+grep -F '"name":"kept"' actual | grep -Fq '"state":"ok","code":0,"out":"a\\|b\nc\\.d"' || fail 'backslash did not reach the command'
+grep -F '"name":"loose"' actual | grep -Fq '"state":"err"' || fail '@expect lost its backslash'
+py=${SVAR_PYTHON:-$(command -v python3 || command -v python || command -v py || true)}
+if [[ -n $py ]] && "$py" -c 'pass' >/dev/null 2>&1; then
+  grep -F '"name":"exact"' actual | grep -Fq '"state":"ok"' || fail '@expect with a repaired backslash and @strict'
+fi
+cmp -s slash slash-original || fail 'literal_backslash changed the input'
+reject --no-auto slash; no_repair result
+grep -Fq 'Unknown string escape' result || fail 'no-auto lost the escape error'
+run --fix slash > proposal || fail 'literal_backslash preview'
+grep -Fq '"after":"kept = sh(\"printf '"'"'%s\\n'"'"' '"'"'a\\\\|b'"'"' '"'"'c\\\\.d'"'"'\")"' proposal || fail 'two edits on one line'
+grep -Fq '"after":"@expect(\"^4\\\\.2$\")  exact = py(\"print('"'"'4.2'"'"')\")"' proposal || fail 'edits in either order on one line'
+sed -e 's/a\\|b/a\\\\|b/' -e 's/c\\\.d/c\\\\.d/' -e 's/1\\\.2/1\\\\.2/' -e 's/4\\\.2/4\\\\.2/' -e 's/ @strict / /' slash > slash-manual
+for view in --plan --graph; do
+  run "$view" slash-manual > expected || fail "manual $view backslash"
+  run --auto "$view" slash > observed || fail "auto $view backslash"
+  cmp -s expected observed || fail "auto $view backslash differs from hand-corrected script"
+done
+printf '%s\n' 'As t, plz.' '!| undo = sh("echo a\|b")' > orphan-slash
+sed -i '1a first = sh("exit 1")' orphan-slash
+run --fix orphan-slash > proposal || fail 'orphan and backslash preview'
+grep -Fq '"after":"undo = first!.sh(\"echo a\\\\|b\")"' proposal || fail 'backslash after an orphan rewrite'
+child='As t, plz.
+c = svar <<'"'"'C'"'"'
+x = sh("echo a\|b")
+C'
+printf '%s\n' "$child" > child-slash
+# A child script keeps the original syntax: the parent refuses it before anything runs
+reject --auto child-slash; no_repair result
+grep -Fq 'Unknown string escape' result || fail 'expanded child is repaired'
+
+# 0.22.0 pipe_known: under Auto the command on the left of the last | is named from the script text and judged
+# by its own exit contract. Unreadable names, partial-result commands and early-closing readers stay unknown.
+cat > pipes <<'SVAR'
+As t, plz.
+none = sh("printf 'a\nb\n' | grep zzz | wc -l")
+missing = sh("grep ERROR no-such-log.txt | wc -l")
+crash = sh("sh -c 'echo 1; exit 3' | tail -1")
+listing = sh("ls no-such-dir 2>/dev/null | wc -l")
+dynamic = sh("x=false; $x | cat")
+closed = sh("sh -c 'echo a; exit 4' | head -1")
+reader = sh("sh -c 'echo x; echo Broken pipe >&2; exit 1' | cat")
+quoted = sh("sh -c 'echo \"a|b\"; exit 3' | cat")
+SVAR
+state_of() { grep -F "\"name\":\"$1\"" actual | grep -Eo '"state":"[a-z]+"' | head -1; }
+rc=0; run --auto pipes > actual || rc=$?
+[[ $rc == 1 ]] || fail "pipe_known exit $rc"
+[[ $(state_of none) == '"state":"ok"' ]] && grep -F '"name":"none"' actual | grep -Fq 'grep (exit 1) answered' || fail 'grep with no match is an answer'
+[[ $(state_of missing) == '"state":"err"' ]] && grep -F '"name":"missing"' actual | grep -Fq 'grep (exit 2) failed' || fail 'grep exit 2 is a failure'
+[[ $(state_of crash) == '"state":"err"' ]] && grep -F '"name":"crash"' actual | grep -Fq 'sh (exit 3) failed' || fail 'a failed command on the left'
+for k in listing dynamic closed quoted; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "$k must stay unknown"; done
+[[ $(state_of reader) == '"state":"ok"' ]] || fail 'Broken pipe means the reader closed'
+grep -F '"name":"listing"' actual | grep -Fq 'exited 2' || fail 'unknown keeps its note'
+for flag in --no-auto ''; do
+  rc=0; run ${flag:+"$flag"} pipes > actual || rc=$?
+  [[ $rc == 3 ]] || fail "${flag:-default} pipe exit $rc"
+  for k in none missing crash; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "${flag:-default} $k"; done
+done
 printf '%s\n' 'PASS fix: review and run paths, source preservation, parser boundaries and wave plans'

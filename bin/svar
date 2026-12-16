@@ -26,7 +26,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.21.1
+SVAR_VERSION=0.22.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -119,6 +119,7 @@ declare -A MSG_EN=(
   [fix_guard]='A dot waits for %s to finish in any state. If this step requires its success, use ?. to skip it unless the receiver is ok.'
   [fix_location]='The edit could not be mapped to a source token.'
   [fix_no_receiver]='No immediately preceding named Svar step for the rescue. Specify its receiver.'
+  [fix_backslash]='%s is not a Svar string escape. Inside double quotes the shell keeps a backslash that escapes nothing, so the command receives %s as written; in the string it is spelled %s.'
   [parse_strict_call]='@strict supports only sh and wsl.'
   [parse_empty_command]='The command contains only blank lines or comments. Expected a command to run.'
   [parse_verify_say]='@verify cannot use say because it always succeeds without checking the result.'
@@ -215,6 +216,9 @@ declare -A MSG_EN=(
   [rt_pipe_left]='Exited 0, but a command on the left of the last | exited %s'
   [rt_reply_pipe_left]='Exited 0, but a command on the left of the last | did not (svar cannot tell a failure from grep finding nothing; add @strict to fail it, or @expect / @reject): %s'
   [rt_pipe_left_item]='%s (left exited %s)'
+  [rt_pipe_left_named]='%s (exit %s)'
+  [rt_pipe_left_failed]='On the left of the last |, %s failed'
+  [rt_pipe_left_answered]='On the left of the last |, %s answered "nothing found" or "different", which is not a failure'
   [rt_empty_run]='Nothing ran.'
   [rt_reply_literal]='Passed to Bash unchanged (Svar does not substitute inside Bash blocks): %s'
   [rt_literal_item]='%s (line %s)'
@@ -239,7 +243,7 @@ Usage: svar [--fix|--auto|--no-auto] [--as NAME] [--in DIR] [--again WORK] [--pl
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -s < COMMAND_FILE
        svar --argv-sha256 HEX ARGS ...   (hash the NUL-terminated arguments)
 
-Safe syntax repair is on for script files and stdin. --no-auto or SVAR_AUTO=0 disables it.
+--auto (or SVAR_AUTO=1) repairs safe syntax errors in script files and stdin before running. --no-auto turns it off.
 --auto also enables execution repairs for --plan or --graph. --fix previews the full proposal and plan.
 A mixed script starts with: As NAME, plz.
 Without that declaration the script runs as one Bash block. Supply --as or SVAR_AS.
@@ -326,6 +330,7 @@ declare -A MSG_JA=(
   [fix_guard]='. は %s がどの状態で終わっても後続を走らせます。成功が必要なら ?. で ok の時だけ走らせます。'
   [fix_location]='直す字を原文の行に対応づけられませんでした。'
   [fix_no_receiver]='救済の直前に名前付きの Svar 行がありません。受け手を指定してください。'
+  [fix_backslash]='%s は svar の文字の書き方にありません。シェルの二重引用の中では何も逃がさないバックスラッシュが残るので、命令へ %s をそのまま渡します。文字では %s と書きます。'
   [parse_strict_call]='@strict は sh・wsl だけ'
   [parse_empty_command]='中身の無い命令（空の行と注釈だけ）。走っても何も確かめないので、ok と言わせない'
   [parse_verify_say]='@verify に say は使えない（いつも通る読み戻しは、何も確かめていない）'
@@ -422,6 +427,9 @@ declare -A MSG_JA=(
   [rt_pipe_left]='終了 0 だが、最後の | の左が終了 %s で終わった'
   [rt_reply_pipe_left]='終了 0 だが、最後の | の左が 0 以外で終わった（失敗か grep の 0 件かは svar には分からない。@strict を付ければ失敗として判じる。@expect・@reject でもよい）: %s'
   [rt_pipe_left_item]='%s（左が終了 %s）'
+  [rt_pipe_left_named]='%s（終了 %s）'
+  [rt_pipe_left_failed]='最後の | の左の %sが失敗した'
+  [rt_pipe_left_answered]='最後の | の左の %sは「見つからない・違う」という答えで、失敗ではない'
   [rt_empty_run]='何も走らなかった'
   [rt_reply_literal]='bash の塊の中なので、埋めずにそのまま bash へ渡した（svar は bash の塊の中を埋めない）: %s'
   [rt_literal_item]='%s（%s 行目）'
@@ -446,7 +454,7 @@ declare -A MSG_JA=(
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -s < 命令ファイル
         svar --argv-sha256 指紋 引数…（各引数を NUL で終えて照合）
 
-ファイルと標準入力の記術では構文を自動で修正します。--no-auto または SVAR_AUTO=0 で無効になります。
+--auto（または SVAR_AUTO=1）で、ファイルと標準入力の記術の構文を直してから走らせます。--no-auto で切ります。
 --auto は --plan・--graph でも実行時の構文修正を有効にします。--fix は修正案の全文と実行計画を表示します。
 混ぜた記術の最初の文は As 名前, plz. です。
 この名乗りの行がなければ素の bash を一つの塊で走らせます。--as か SVAR_AS で名乗ります。
@@ -588,7 +596,14 @@ read_str() {
         u) h=${LINE:POS+2:4}
            [[ $h =~ ^[0-9A-Fa-f]{4}$ ]] || fail2_msg "$LNO" parse_unicode_escape '\u'
            local LC_ALL=C.UTF-8; printf -v h "\\u$h"; out+=$h; LC_ALL=C; ((POS += 4)) ;;
-        *) fail2_msg "$LNO" parse_invalid_escape "\\$n" ;;
+        *) # 0.22.0: Auto は、シェルの二重引用と同じく何も逃がさない \ を残す（命令へ \X をそのまま渡す）。文の中だけ
+           # 0.22.0: Auto keeps a backslash that escapes nothing, as a double-quoted shell word does. Statements only
+           if [[ -n $FIX_MODE && ${IN_STMT:-0} == 1 && -n $n ]]; then
+             msg fix_backslash "\\$n" "\\$n" "\\\\$n"
+             fix_token "$POS" 1 '\\' literal_backslash safe "$MSG"
+             out+='\'; ((POS++)); continue
+           fi
+           fail2_msg "$LNO" parse_invalid_escape "\\$n" ;;
       esac
       ((POS += 2)); continue
     fi
@@ -715,7 +730,7 @@ refs_of() { # 文字の中の {名.欄} を名前のまま並べる（REFF は�
 }
 
 # The parser records edits at token positions. Embedded program text is never scanned for repairs.
-FIX_REPORTED=0 FIX_MODE='' FIX_EDITS='' FIX_TAIL='' FIX_SOURCE=()
+FIX_REPORTED=0 FIX_MODE='' FIX_EDITS='' FIX_TAIL='' FIX_SOURCE=() FIX_SHIFT=()
 fix_edit() { # zero-based source line, byte column, length, replacement, rule, safety, translated reason
   local n=$1 pos=$2 length=$3 replacement=$4 rule=$5 safety=$6 reason=$7
   if [[ $FIX_MODE == auto ]]; then
@@ -724,9 +739,16 @@ fix_edit() { # zero-based source line, byte column, length, replacement, rule, s
     FIX_EDITS+=${FIX_EDITS:+,}"{\"line\":$((n+1)),\"rule\":\"$rule\",\"selected\":true}"
     return 0
   fi
+  # 0.22.0: 直しは原文の位置で届く。同じ行の前の直しで字がずれた分を足す（左から届いても右から届いても同じ所に当たる）。
+  # 受け手の無い救済は行ごと書き直すので、その後の位置は書き直した行のもの
+  # 0.22.0: edits arrive at source positions. Add the shift of earlier edits on the same line, in any order.
+  # An orphan rescue rewrites the whole line, so later positions already refer to the rewritten line
+  local shift=0 e
+  for e in ${FIX_SHIFT[n]-}; do ((${e%%:*} < pos)) && ((shift += ${e#*:})); done
   local before=${FIX_SOURCE[n]} after a b r
-  after=${before:0:pos}$replacement${before:pos+length}
+  after=${before:0:pos+shift}$replacement${before:pos+shift+length}
   FIX_SOURCE[n]=$after
+  if [[ $rule == orphan_rescue ]]; then FIX_SHIFT[n]=''; else FIX_SHIFT[n]+=" $pos:$((${#replacement} - length))"; fi
   jset a "$before"; jset b "$after"; jset r "$reason"
   FIX_EDITS+=${FIX_EDITS:+,}"{\"line\":$((n+1)),\"rule\":\"$rule\",\"class\":\"$safety\",\"selected\":true,\"before\":$a,\"after\":$b,\"reason\":$r}"
 }
@@ -739,6 +761,9 @@ fix_token() { # parser offset in a statement whose annotations may occupy earlie
     if ((pos < ${#trimmed})); then fix_edit "$((n-1))" "$((indent+pos))" "$@"; return; fi
     ((pos-=${#trimmed}+1))
   done
+  # 0.22.0: Auto は字の位置を使わない（行の番号だけを知らせる）。位置を写せない時も、文の行で知らせて走る
+  # 0.22.0: Auto reports only line numbers, so an unmappable column still reports the statement line
+  if [[ $FIX_MODE == auto ]]; then fix_edit "$((${fragments[-1]}-1))" 0 "$@"; return; fi
   fail2_msg "$LNO" fix_location
 }
 fix_report() {
@@ -760,6 +785,7 @@ parse_stmt() {
   IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]='' SUBPLAN[i]=''
   local m c token rhs receiver_pos receiver_len operator_pos k parent
   local -a strict_pos=() fragments=("${mark_lines[@]}" "$SRCI")
+  local IN_STMT=1
   mark_lines=()
   while [[ ${LINE:POS:1} == '@' ]]; do
     token=$POS
@@ -1345,8 +1371,186 @@ pipe_left() {
     [[ ${ps[k]} == 0 || ${ps[k]} == 141 ]] || bad+=${bad:+,}${ps[k]}
   done
   [[ -n $bad ]] || return 0
+  # 0.22.0: Auto は、左の命令を台本の字から名指せた時、その命令の決まりで判じる（pipe_known）
+  # 0.22.0: under Auto, a left command named by the script text is judged by its own exit-status contract
+  [[ $FIX_MODE == auto ]] && pipe_known "$i" "$P" "${ps[@]}" && return 0
   msg rt_pipe_left "$bad"; JST=unknown JREASON=$MSG
   printf '%s' "$bad" >"$P.pipeleft"
+}
+# pipe_words 字 — 字を語に分ける（引用の中の空白では割らない。引用は外す）。PW に語、PWDYN に $ か ` を含むか
+# pipe_words TEXT — split into words (quotes keep blanks, then are removed). PWDYN marks words with $ or `
+pipe_words() {
+  local t=$1 k c q='' w='' has=0 dyn=0 len=${#1}
+  PW=() PWDYN=()
+  for ((k = 0; k < len; k++)); do
+    c=${t:k:1}
+    if [[ $q == "'" ]]; then if [[ $c == "'" ]]; then q=''; else w+=$c; fi; continue; fi
+    if [[ $q == '"' ]]; then
+      case $c in '"') q='' ;; '\') ((k++)); w+=${t:k:1} ;; '$'|'`') dyn=1; w+=$c ;; *) w+=$c ;; esac
+      continue
+    fi
+    case $c in
+      "'"|'"') q=$c; has=1 ;;
+      '\') ((k++)); w+=${t:k:1}; has=1 ;;
+      ' '|$'\t'|$'\n') if ((has)) || [[ -n $w ]]; then PW+=("$w"); PWDYN+=("$dyn"); fi; w='' has=0 dyn=0 ;;
+      '$'|'`') dyn=1; w+=$c ;;
+      *) w+=$c ;;
+    esac
+  done
+  if ((has)) || [[ -n $w ]]; then PW+=("$w"); PWDYN+=("$dyn"); fi
+}
+# pipe_name 字 — 並びの一つの命令の名を PNM に（読めなければ空）。PNA にその後ろの語
+# pipe_name TEXT — the command name of one pipeline element in PNM (empty if unreadable); its arguments in PNA
+pipe_name() {
+  local k=0 w
+  PNM='' PNA=()
+  pipe_words "$1"
+  while ((k < ${#PW[@]})); do
+    w=${PW[k]}
+    ((PWDYN[k])) && return 0
+    case $w in
+      '!'|'{'|'('|time|do|then|else|elif|if|while|until|command|builtin|exec|nohup) ((k++)); continue ;;
+      [0-9]'>'*|[0-9]'<'*|'>'*|'<'*)
+        # 向きの印だけの語なら、向ける先は次の語 / a bare redirection operator takes the next word
+        ((k++)); case $w in *'>'|*'<'|*'&') ((k++)) ;; esac; continue ;;
+      -*) return 0 ;;
+    esac
+    if [[ $w =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then ((k++)); continue; fi
+    w=${w##*/}; w=${w%.exe}; w=${w#[({]}; w=${w%)}
+    case $w in
+      env|sudo|stdbuf|nice)
+        ((k++))
+        while ((k < ${#PW[@]})); do
+          case ${PW[k]} in -n|-u|-g|-C) ((k += 2)) ;; -*) ((k++)) ;; *) [[ ${PW[k]} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || break; ((k++)) ;; esac
+        done
+        continue ;;
+      timeout)
+        ((k++))
+        while ((k < ${#PW[@]})); do case ${PW[k]} in -k|-s) ((k += 2)) ;; -*) ((k++)) ;; *) break ;; esac; done
+        ((k++)); continue ;;
+    esac
+    PNM=$w; PNA=("${PW[@]:k+1}")
+    if [[ $w == git ]]; then
+      local j=0 a=("${PNA[@]}")
+      while ((j < ${#a[@]})); do case ${a[j]} in -C|-c) ((j += 2)) ;; -*) ((j++)) ;; *) break ;; esac; done
+      PNM="git ${a[j]-}"; PNA=("${a[@]:j+1}")
+    fi
+    return 0
+  done
+}
+# pipe_seq 字 個数 — 台本の | が一つの並びだけで、命令が 個数 なら、左から順の命令の字を PSEQ に入れる。違えば 1
+# 引用の中・$( ) の中の | があれば数が合わないので読まない（名を当て推量しない）
+# pipe_seq TEXT COUNT — when every | in the text forms one pipeline of COUNT commands, PSEQ holds their text; else 1.
+# A | inside quotes or $( ) breaks the count, so such scripts keep the unknown reading
+pipe_seq() {
+  local t=$1 want=$2 k c q='' cur='' dep=0 len s re_any=$'[^ \t]' re_end=$'[^ \t]$'
+  local -a el=()
+  PSEQ=()
+  len=${#t}
+  ((len <= 20000)) || return 1
+  s=${t//'||'/}; s=${s//[^|]/}
+  ((${#s} == want - 1)) || return 1
+  for ((k = 0; k < len; k++)); do
+    c=${t:k:1}
+    if [[ $q == "'" ]]; then [[ $c == "'" ]] && q=''; cur+=$c; continue; fi
+    if [[ $q == '"' || $q == '`' ]]; then
+      if [[ $c == '\' ]]; then cur+=$c${t:k+1:1}; ((k++)); continue; fi
+      [[ $c == "$q" ]] && q=''; cur+=$c; continue
+    fi
+    if ((dep)); then
+      case $c in '(') ((dep++)) ;; ')') ((dep--)) ;; "'"|'"'|'`') q=$c ;; esac
+      cur+=$c; continue
+    fi
+    case $c in
+      "'"|'"'|'`') q=$c; cur+=$c ;;
+      '\') if [[ ${t:k+1:1} == $'\n' ]]; then cur+=' '; else cur+=$c${t:k+1:1}; fi; ((k++)) ;;
+      '$') if [[ ${t:k+1:1} == '(' ]]; then dep=1; cur+='$('; ((k++)); else cur+=$c; fi ;;
+      '|')
+        if [[ ${t:k+1:1} == '|' ]]; then
+          ((${#el[@]})) && { el+=("$cur"); break; }
+          cur=''; ((k++))
+        else
+          [[ ${t:k+1:1} == '&' ]] && ((k++))
+          el+=("$cur"); cur=''
+        fi ;;
+      '&')
+        if [[ ${t:k+1:1} == '>' || $cur == *'>' ]]; then cur+=$c; continue; fi
+        ((${#el[@]})) && { el+=("$cur"); break; }
+        cur=''; [[ ${t:k+1:1} == '&' ]] && ((k++)) ;;
+      ';'|$'\n')
+        # | の後ろの改行は並びの続き / a newline right after | continues the pipeline
+        if [[ $c == $'\n' ]] && ((${#el[@]})) && [[ ! $cur =~ $re_any ]]; then continue; fi
+        ((${#el[@]})) && { el+=("$cur"); break; }
+        cur='' ;;
+      '#')
+        if [[ ! $cur =~ $re_end ]]; then
+          while ((k + 1 < len)) && [[ ${t:k+1:1} != $'\n' ]]; do ((k++)); done
+        else cur+=$c; fi ;;
+      *) cur+=$c ;;
+    esac
+  done
+  if ((k >= len)) && ((${#el[@]})); then el+=("$cur"); fi
+  ((${#el[@]} == want)) || return 1
+  PSEQ=("${el[@]}")
+}
+# pipe_answers 名 — 終了 1 が「見つからない・違う」という答えで、2 以上が失敗の命令か（grep・diff・cmp・test など）
+# pipe_answers NAME — commands whose exit 1 answers "none" or "different" while 2 or more is an error
+pipe_answers() {
+  case $1 in
+    grep|egrep|fgrep|zgrep|zegrep|zfgrep|xzgrep|bzgrep|rg|ag|ack|pgrep|diff|cmp|test|'['|expr|which|'git grep'|'git diff') return 0 ;;
+  esac
+  return 1
+}
+# pipe_partial 名 — 読めない引数や入れない場所があっても、読めた分を出して 0 以外で終わる命令か
+# pipe_partial NAME — commands that print what they could read and still exit nonzero for the rest
+pipe_partial() {
+  case $1 in ls|find|du|stat|file|locate|tree) return 0 ;; esac
+  return 1
+}
+# pipe_closes 字 — 読み終える前に | を閉じうる命令か（head・grep -q など）。閉じられた左の終了は失敗と言えない
+# pipe_closes TEXT — a command that may close the pipe before reading everything; the left's exit is then not a failure
+pipe_closes() {
+  local a
+  pipe_name "$1"
+  case $PNM in
+    head|true|:|read|exit) return 0 ;;
+    grep|egrep|fgrep|rg|zgrep)
+      for a in "${PNA[@]}"; do
+        [[ $a =~ ^-[A-Za-z]*[qlLm] || $a == --quiet || $a == --silent || $a == --max-count* || $a == --files-with* ]] && return 0
+      done ;;
+  esac
+  return 1
+}
+# pipe_known 行 置き場の頭 ps… — Auto の読み。左の命令の名が全部読めて、決まりで判じられれば JST を決めて 0
+# pipe_known LINE PREFIX STATUS... — under Auto, sets JST from each left command's contract and returns 0; else 1
+pipe_known() {
+  local i=$1 P=$2; shift 2
+  local ps=("$@") n=$(($# - 1)) k s fail='' ans='' bp=0 j
+  pipe_seq "${ARG[i]}"$'\n'"${BODY[i]}" "$n" || return 1
+  # 右が先に読むのをやめた時、Python・Node は SIGPIPE ではなく Broken pipe を書いて終わる
+  # Python and Node report a closed reader as Broken pipe instead of dying by SIGPIPE
+  [[ -s $P.err ]] && grep -Eq 'Broken pipe|BrokenPipeError|EPIPE' "$P.err" && bp=1
+  for ((k = 0; k < n - 1; k++)); do
+    s=${ps[k]}
+    [[ $s == 0 || $s == 141 ]] && continue
+    ((bp)) && continue
+    pipe_name "${PSEQ[k]}"
+    [[ -n $PNM ]] || return 1
+    if pipe_answers "$PNM"; then
+      msg rt_pipe_left_named "$PNM" "$s"
+      if [[ $s == 1 ]]; then ans+=${ans:+, }$MSG; else fail+=${fail:+, }$MSG; fi
+      continue
+    fi
+    # 一部だけ読めずに終わる命令（ls・find など）は、0 以外でも読めた分は本物。失敗とは言わない
+    # commands that finish with partial results (ls, find, ...) may exit nonzero after useful output
+    pipe_partial "$PNM" && return 1
+    for ((j = k + 1; j < n; j++)); do pipe_closes "${PSEQ[j]}" && return 1; done
+    pipe_name "${PSEQ[k]}"
+    msg rt_pipe_left_named "$PNM" "$s"; fail+=${fail:+, }$MSG
+  done
+  if [[ -n $fail ]]; then msg rt_pipe_left_failed "$fail"; JST=err JREASON=$MSG; return 0; fi
+  if [[ -n $ans ]]; then msg rt_pipe_left_answered "$ans"; JREASON=$MSG; fi
+  return 0
 }
 judge_output() {
   local i=$1 P=$2
@@ -2796,7 +3000,9 @@ main() {
   ((SUB_HUMAN && !SUBDEPTH)) && fail2_msg 0 rt_sub_human_alone
   if [[ $FIX_MODE == fix ]] && ((want_plan)); then fail2_msg 0 fix_mode; fi
   # The internal planner and runner must parse nested scripts with identical grammar.
-  if [[ -z $FIX_MODE && ${SVAR_AUTO:-1} != 0 ]] && ((!no_auto && !want_plan && !SUBDEPTH)); then FIX_MODE=auto; fi
+  # 0.22.0: Auto は既定ではない（作者の裁定）。--auto か SVAR_AUTO=1（0 以外）で入る。--no-auto が SVAR_AUTO より上
+  # 0.22.0: Auto is opt-in. --auto or a nonzero SVAR_AUTO turns it on; --no-auto wins over SVAR_AUTO
+  if [[ -z $FIX_MODE && ${SVAR_AUTO:-0} != 0 ]] && ((!no_auto && !want_plan && !SUBDEPTH)); then FIX_MODE=auto; fi
   check_in
   load "$script"
   ((SUBDEPTH && N > SVAR_EXPAND_MAX)) && fail2_msg 0 rt_expand_max "$N" "$SVAR_EXPAND_MAX"

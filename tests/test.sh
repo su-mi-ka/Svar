@@ -699,7 +699,7 @@ OUT=$(bash "$SVAR" --in "$T/ags" --again "$W1" "$T/ags.svar" 2>&1); RC=$?
 ok again_upstream_skipped_not_counted '((RC == 1)) && field 後 "\"state\":\"skipped\"" && field 別 "\"state\":\"ok\"" && field 別 "\"reused\":true" && [[ $(wc -l <"$T/ags/c3") -eq 1 ]]'
 
 # --- 終了 0 でも標準エラーに出力があり、成功の条件を書いていない行は、返事で「できたと言える」に混ぜない（0.11.0）---
-run noisy <<'E'
+run noisy --no-auto <<'E'
 As t, plz.
 件 = sh <<'SH'
 grep 'ERROR' 存在しないログ.txt | wc -l
@@ -711,6 +711,9 @@ SH
 E
 # 0.16.0: 件 は grep が終了 2 で落ちた | の左なので unknown（標準エラーの札ではなく、左の札で名指す）
 ok reply_noisy_named '((RC == 3)) && field 件 "\"state\":\"unknown\"" && field 件 "最後の | の左が終了 2 で終わった" && has "できたと言える: 静、条、厳" && has "終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: 雑" && has "件（左が終了 2）"'
+# 0.22.0: Auto では grep の終了 2（読めないファイル）は失敗。0 件の終了 1 とは分ける
+OUT=$(bash "$SVAR" --auto "$T/noisy.svar" 2>&1); RC=$?
+ok pipe_known_grep_error '((RC == 1)) && field 件 "\"state\":\"err\"" && field 件 "最後の | の左の grep（終了 2）が失敗した"'
 
 # --- |*: 受け手の出力の一行ごとに、同じ命令を並列で走らせる。項目は環境変数と標準入力で渡す ---
 run each --in "$T/site" <<'E'
