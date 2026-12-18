@@ -1431,6 +1431,44 @@ left181=$(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null | wc -l)
 OUT="seen=$seen181 rc=$trc left=$left181"
 ok term181_stops_lines '((seen181 < 100 && trc == 143 && left181 == 0))'
 clean181; trap - EXIT
+# --- 0.24.1: 空の値（イシュー #1）。値を取る印に空の値を渡すと、何も走らせずに終了 2。値の付け忘れも 2 ---
+# 0.24.1: an option given an empty value stops before anything runs (exit 2); so does an option given no value at all (issue #1)
+mkdir -p "$T/ev"
+cat >"$T/ev.svar" <<'E'
+As t, plz.
+印 = sh("printf x >> evmark")
+E
+OUT=$(bash "$SVAR" --in "$T/ev" "$T/ev.svar" 2>&1); RC=$?
+ok empty_values_first '((RC == 0)) && [[ $(<"$T/ev/evmark") == x ]]'
+# イシューの手順: --again "" は新しい走りとして最初から走り、印が xx になっていた
+for o in --again --in --as; do
+  OUT=$(bash "$SVAR" --in "$T/ev" "$o" "" "$T/ev.svar" 2>&1); RC=$?
+  ok "empty_main_${o##*-}" '((RC == 2)) && has "値が空" && [[ $(<"$T/ev/evmark") == x ]]'
+done
+# 一行の口: 空の --expect・--len・--sha256 などは、柵が黙って外れて走っていた
+for o in --expect --reject --timeout --len --sha256 --in --as; do
+  OUT=$(cd "$T/ev" && bash "$SVAR" --as t "$o" "" -c 'printf y >> evone' 2>&1); RC=$?
+  ok "empty_one_${o##*-}" '((RC == 2)) && has "値が空" && [[ ! -e $T/ev/evone ]]'
+done
+# 値の付け忘れ: shift 2 が通らずに回り続けていた（--sha256 は unbound で終了 1）。待つ上限を付ける
+for o in --expect --reject --timeout --len --sha256 --in -c; do
+  OUT=$(cd "$T/ev" && timeout 10 bash "$SVAR" --as t "$o" 2>&1); RC=$?
+  ok "missing_one_${o##*-}" '((RC == 2)) && has "値が要る"'
+done
+# 記術の @expect("")・@reject("") は、何にでも当たって何も確かめない柵の形だけが残っていた
+run ev_expect --in "$T/ev" <<'E'
+As t, plz.
+@expect("") 一 = sh("printf z >> evdeco")
+E
+ok empty_pattern_expect '((RC == 2)) && has "型が空" && [[ ! -e $T/ev/evdeco ]]'
+run ev_reject --in "$T/ev" <<'E'
+As t, plz.
+@reject("") 一 = sh("printf z >> evdeco")
+E
+ok empty_pattern_reject '((RC == 2)) && has "型が空" && [[ ! -e $T/ev/evdeco ]]'
+# 環境変数（SVAR_AS・SVAR_IN）は今までどおり、空なら無いのと同じ（ここは変えていない）
+OUT=$(cd "$T/ev" && SVAR_AS= SVAR_IN= bash "$SVAR" "$T/ev.svar" 2>&1); RC=$?
+ok empty_env_unset '((RC == 0)) && [[ $(<"$T/ev/evmark") == xx ]]'
 printf '\n%s 通過 / %s 通らなかった / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"

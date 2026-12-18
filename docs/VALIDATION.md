@@ -1,3 +1,14 @@
+# Svar 0.24.1 validation
+
+One fix, from issue #1 (an outside report): an option given an empty value, or given no value at all, is refused before anything runs, and so is an empty `@expect("")` or `@reject("")`. `bin/svar` SHA-256 `243a432b81b36aa88f1f4f98b3753eda861df11cd3dc6386393a02ed6db7ae26`.
+
+- The steps of the issue: `svar probe.svar` exits 0 and the marker holds `x`; `svar --again missing probe.svar` exits 2; `svar --again "" probe.svar` now exits 2 (`--again was given an empty value. Nothing ran.`) and the marker still holds `x`. With 0.24.0 the last step exited 0 and the marker held `xx`.
+- Windows Git Bash 5.3.15: `tests/test.sh` 439 passed, 0 did not pass, 3 skipped (0.24.0: 418 and 3); `tests/nopython.sh` 414 passed, 28 skipped; compat 88; l4-io 41 (2 skipped); l4-resume 104; l4-text 8; laws 32 runs; langs 87 checks; service-cleanup passed. The real native parents were PowerShell 5.1.26100.9818, Python 3.14.7 and Node v22.23.2.
+- WSL Bash 5.3.9: `tests/test.sh` 376 passed, 0 did not pass, 0 skipped (0.24.0: 355); `tests/nopython.sh` 370 passed, 6 skipped; compat 88; l4-io 49; l4-resume 104; l4-text 8; laws 32 runs; langs 89 checks; service-cleanup passed.
+- The 21 new checks are the section `empty_values_first` of `tests/test.sh`.
+- New mutations `empty_option_ok`, `empty_c_option_ok`, `missing_value_loops` and `empty_pattern_ok`: 4 red of 4 on both systems (caught by `empty_main_again`, `empty_one_expect`, `missing_one_expect` and `empty_pattern_expect`). Thirteen earlier mutations around the same code (`no_len`, `no_sha`, `no_split`, `no_expect`, `actor_any`, `no_in`, `again_all`, `again_resend`, `again_chunk`, `no_stray`, `no_argv_sha`, `no_empty`, `no_reason`) still apply and are red on WSL. The whole mutation inventory was not run again for this release.
+- The suites ran side by side: nine suites on each system at once.
+
 # tests/mutate.sh in parallel (after 0.24.0; the interpreter is unchanged)
 
 The interpreter is the same as 0.24.0 (`bin/svar` SHA-256 `51c9ce8e3edeed67e960c7fa54c747ee7ffbc79c8ea8870c4c72fd27ddd76565`). Only the mutation runner changed:

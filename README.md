@@ -21,7 +21,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.24.0 (`bin/svar`).
+This document specifies Svar 0.24.1 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
@@ -416,7 +416,7 @@ characters at the end of a statement; a command or read-back with nothing in it 
 a file that cannot be read; a `svar` call without exactly one script, or with an empty one; a fixed `svar` script that
 would itself be refused (the note names its line, nested scripts included); `Hello, world` without a terminal or
 without the sudo password; `Hello, world` said twice; `Hello, world` in a script that a step wrote, unless the `svar`
-line that runs it has human rights; an actor line that is not the first statement.
+line that runs it has human rights; an actor line that is not the first statement; an option given an empty value or no value at all (`--again ""`, `--in ""`, `--as ""`, and in the one-line form `--expect`, `--reject`, `--timeout`, `--len` and `--sha256` with `""`; 0.24.1); an empty pattern in `@expect("")` or `@reject("")` (0.24.1).
 
 ## 4. Running
 
@@ -489,7 +489,7 @@ A target that is a directory or a FIFO is left untouched and the line is `err`.
 
 ### 4.8 Continuing an earlier run: `--again`
 
-Every run leaves its work directory (`summary.work`). `svar --again WORK script` continues from it:
+Every run leaves its work directory (`summary.work`). `svar --again WORK script` continues from it (an empty `WORK`, as in `--again ""`, is refused before anything runs with exit 2, like a directory that does not exist; 0.24.1):
 
 | Earlier state of the line | What happens now |
 |---|---|
@@ -865,6 +865,7 @@ Inside a `|*` item: `SVAR_ITEM`, `SVAR_INDEX`.
 | Reads clipped output as the whole | Head and tail are kept, `truncated` says how much is missing and where all of it is |
 | Takes a timeout for "did not happen" | `@timeout` gives `unknown` |
 | Repeats a step that must not be repeated | Explicit retries and resends after unknown require @idem; err steps rerun under --again |
+| Passes an empty value where a value was meant (`--again "$dir"` with `dir` empty) | An empty value is refused before anything runs (exit 2); it is never read as "not given" (0.24.1) |
 | Switches a check off without saying why | `@idem` and `@pure` are refused without a reason |
 | Counts a command that did nothing as passed | Empty commands and empty read-backs are refused; zero `\|*` items is `skipped` |
 | Loses a quote, a newline or 8,000 characters in an argument | Commands and data go through files and pipes; `--len`, `--sha256`, `--argv-sha256` |
@@ -918,6 +919,8 @@ bash tests/mutate.sh      # break bin/svar one place at a time; every break has 
 - `tests/mutate.sh` runs the mutations in parallel, one worker per CPU; a worker takes the next mutation when it is done, and the results are printed in the order of the inventory. `SVAR_MUT_JOBS=1` runs them one at a time, `SVAR_MUT` selects a subset. A mutation that the script lists as surviving on this host is only applied, not run against the fences (`飛ばした`); `SVAR_MUT_CONFIRM_GREEN=1` runs the fences for those too. The mutations whose fences measure time (`term_leaves_lines`, `timeout_no_kill`, `after_chunk_early`, `expand_timeout_err`) run alone, after the parallel ones.
 
 Earlier releases' commands, counts and platform-specific skips are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
+
+Svar 0.24.1 passed 439 main-suite checks on Windows Git Bash (3 skipped) and 376 on WSL (0 skipped); the other suites passed as listed in `docs/VALIDATION.md`. The four new mutations of the fix were caught on both systems; the whole inventory was not run again for this release.
 
 Svar 0.24.0 passed 418 main-suite checks on Windows Git Bash (3 skipped) and 355 on WSL (0 skipped). Windows passed 32 law runs and 87 language checks. WSL passed 32 law runs and 89 language checks. The sweep compared 404 scripts across both hosts. Of 227 mutations per host, Windows detected 222 and WSL detected 212. The manual real-password test (`tests/hello-sudo.sh`) was not run.
 
@@ -986,6 +989,7 @@ The laws are finite examples run on the real interpreter, not a proof over all p
 | 0.23.3 | Words only, what 0.23.2 left. The author found more: "failed" still left in the text, "be kind to people and AI" (The Blue Hearts). The `!.` line of the help, the comments inside the interpreter and the sentences of both READMEs that describe behaviour now say a step "did not pass". The state name `err`, the `said` keys (including `failed`), the exit codes and the message keys do not change. |
 | 0.23.4 | Three issues the author's agent (Fio) found while 0.24.0 was being checked. On Git Bash, a line whose `@timeout` ends in KILL no longer puts bash's job notice ("Killed", followed by a piece of Svar's own source) on Svar's stderr: Git Bash's `timeout` dies by KILL together with its child, and the shell running Svar reported it. The notice now stays in the record as `<n>.notice`; WSL's `timeout` does not die that way, so nothing changes there. The fence for a child that ignores TERM measures the line's own `started` and `ended` instead of whole seconds around the run (it did not pass at 3.6 seconds on a loaded machine). The fence for 0.18.1 no longer leaves the mutant Svar and its `sleep` running after a mutation run (one had been running for 34 hours): it kills Svar 10 seconds after TERM and cleans up on exit, also when `SVAR_FAIL_FAST` stops the suite early. New mutation: `notice_loud`. State names, exit codes and replies are unchanged. |
 | 0.24.0 | Three things, from the author's instruction to review Svar's own run logs from the views of category theory, semantics, monads and computational effects, partial orders and lattices, trace theory, algebraic effects and handlers, graph theory and program semantics, to support many programming languages, and to fix any defect of the language that is plain arithmetic. (1) The views became laws with a fence (`tests/laws.sh`), and five defects of arithmetic were fixed: the exit code depended on the written order of a rescue and an `@undo`; a rescue of a rescue did not reach the first receiver; a recovered expansion still exited 1; a spaced `?.` or `.` could not be read; a `|` inside quotes stopped the reading of the last pipeline. (2) A language table: `ruby`, `perl`, `php`, `lua`, `pwsh`, `cmd`, `go`, `java`, `c`, `cpp`, `rust` and others, 37 in all, run under the rules of `sh`, `py` and `node` (3.2, `svar --langs`). (3) The classification of timeouts found and fixed by another agent (GPT) was taken in: a timed command that exits by itself with 124 or 137 is `err`, not `unknown`. Merged with 0.23.0, whose exit record is followed by function and alias lines, the reading of 137 was off; it now reads the first line only. On an `@undo` inside a recovered expansion that agent's proposal (an outer fallback does not resolve a name inside: exit 1) and the handler reading (what did not pass inside a wrapped computation is handled by the outer handler: exit 0, the rollback still reported) differed; the handler reading was taken. |
+| 0.24.1 | An issue from outside (#1): `--again ""` silently started a fresh run, so a resume path taken from an empty shell variable repeated side effects. An option given an empty value is now refused before anything runs (exit 2): `--again`, `--in` and `--as`, and in the one-line form `--expect`, `--reject`, `--timeout`, `--len`, `--sha256` and `--in`, where an empty value had silently removed a fence. A value-taking option of the one-line form given no value at all is refused too (it used to spin on `shift 2`; `--sha256` ended with an unbound variable). An empty `@expect("")` or `@reject("")` is refused when the script is read: it matched everything and checked nothing. `SVAR_AS` and `SVAR_IN` set to an empty string still mean "not set". New fences: the section `empty_values_first` of `tests/test.sh`; new mutations: `empty_option_ok`, `empty_c_option_ok`, `missing_value_loops`, `empty_pattern_ok`. |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License

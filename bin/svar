@@ -27,7 +27,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.24.0
+SVAR_VERSION=0.24.1
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -188,6 +188,7 @@ declare -A MSG_EN=(
   [parse_reason_required]='@%s requires a reason. Use @%s("reason") with at least 10 characters.'
   [parse_reason_short]='The reason for @%s is %s characters long. Use at least 10.'
   [parse_invalid_regex]='Invalid regular expression '\''%s'\''.'
+  [parse_empty_pattern]='Empty pattern in @%s. An empty pattern checks nothing.'
   [parse_timeout_seconds]='Expected a duration in seconds for @timeout.'
   [parse_annotation_alone]='The annotation line at line %s has no statement after it. Put a statement (name = call(...)) on the next line or on the same line.'
   [parse_unknown_annotation]='Unknown annotation '\''@%s'\''.'
@@ -291,6 +292,7 @@ declare -A MSG_EN=(
   [rt_bash_version]='Bash 5 or newer is required (running %s)'
   [rt_native_args]='svar cannot detect truncation, expansion, or changes to newlines, quotes or @ arguments from a native Windows parent. Put --argv-sha256 first.'
   [rt_missing_option_value]='%s requires a value'
+  [rt_empty_option_value]='%s was given an empty value. Nothing ran.'
   [rt_unknown_option]='unknown option "%s"'
   [rt_effect_read]='read only'
   [rt_effect_write]='writes a file'
@@ -400,6 +402,7 @@ declare -A MSG_JA=(
   [parse_reason_required]='@%s には理由が要る（@%s("理由")・10 字以上）。理由の無い許しは、外した柵と同じ'
   [parse_reason_short]='@%s の理由が短い（%s 字。10 字以上）。理由の無い許しは、外した柵と同じ'
   [parse_invalid_regex]='読めない正規表現「%s」'
+  [parse_empty_pattern]='@%s の型が空（空の型は何にでも当たり、何も確かめない）'
   [parse_timeout_seconds]='@timeout の秒が読めない'
   [parse_annotation_alone]='印だけの行（%s 行目）の後に文が無い。次の行か同じ行に「名 = 呼び出し(…)」を書く'
   [parse_unknown_annotation]='知らない印「@%s」'
@@ -503,6 +506,7 @@ declare -A MSG_JA=(
   [rt_bash_version]='bash 5 以上が要る（今は %s）'
   [rt_native_args]='Windows のネイティブの親から届いた引数は、境目で書き換わっていても svar からは見分けられない（切れ・展開・改行・引用符・@ の差し込み）。先頭に --argv-sha256 を付けて'
   [rt_missing_option_value]='%s の後に、値が要る'
+  [rt_empty_option_value]='%s の値が空（空の値は付けなかったのと同じになり、柵や続きの置き場が黙って外れる）。何も走らせていない'
   [rt_unknown_option]='知らない印「%s」'
   [rt_effect_read]='読むだけ'
   [rt_effect_write]='外へ効く（ファイルを書く）'
@@ -795,6 +799,12 @@ check_re() { # 読めない正規表現は走らせる前に止める
   local rc; grep -Eq -- "$1" </dev/null 2>/dev/null; rc=$?
   ((rc == 2)) && fail2_msg "$LNO" parse_invalid_regex "$1"; return 0
 }
+# 0.24.1: @expect・@reject の型が空なら、走らせる前に止める。空の型は何にでも当たって何も確かめず、柵の形だけが残る
+# 0.24.1: an empty @expect or @reject pattern is refused before anything runs: it matches everything and checks nothing
+check_pat() {
+  [[ -n $2 ]] || fail2_msg "$LNO" parse_empty_pattern "$1"
+  check_re "$2"
+}
 
 # ---------- 記術を読む ----------
 N=0 ACTOR=${SVAR_AS:-} SHEBANG=''
@@ -908,8 +918,8 @@ parse_stmt() {
       timeout) want '('
         [[ ${LINE:POS} =~ ^([0-9]+(\.[0-9]+)?) ]] || fail2_msg "$LNO" parse_timeout_seconds
         TMO[i]=${BASH_REMATCH[1]}; ((POS += ${#BASH_REMATCH[1]})); skip_ws; want ')' ;;
-      expect) want '('; read_str EXPR[i]; want ')'; check_re "${EXPR[i]}" ;;
-      reject) want '('; read_str REJ[i]; want ')'; check_re "${REJ[i]}" ;;
+      expect) want '('; read_str EXPR[i]; want ')'; check_pat expect "${EXPR[i]}" ;;
+      reject) want '('; read_str REJ[i]; want ')'; check_pat reject "${REJ[i]}" ;;
       verify) want '('; parse_call; VKIND[i]=$C_KIND VARG[i]=$C_ARG VRAW[i]=$C_VERB; want ')' ;;
       # @hold(名, …) 同じ名を握る行は同時に走らない。* は全部を握る（一本だけで走る）
       hold) want '('
@@ -3211,18 +3221,25 @@ one_line() {
   local cmd='' have=0 len='' sha='' kind=sh from_stdin=0
   while (($#)); do
     case $1 in
-      --as) ACTOR=${2-}; shift 2 ;;
-      --len) len=${2-}; shift 2 ;;
-      --sha256) sha=${2,,}; shift 2 ;;
-      --expect) EXPR[0]=${2-}; shift 2 ;;
-      --reject) REJ[0]=${2-}; shift 2 ;;
-      --timeout) TMO[0]=${2-}; shift 2 ;;
+      # 0.24.1: 値を取る印は、値が無ければ「値が要る」、空なら「値が空」で、何も走らせずに止める（イシュー #1 の続き）。
+      #   それまでは空の値が付けなかったのと同じになり、--expect・--len・--sha256 などの柵が黙って外れていた。値を付け忘れると shift 2 が通らずに回り続けた
+      # 0.24.1: an option that takes a value stops before anything runs when the value is missing or empty (after issue #1).
+      #   An empty value used to read as "not given", so fences such as --expect, --len and --sha256 came off silently; a missing value spun the loop
+      --as|--len|--sha256|--expect|--reject|--timeout|--in)
+        (($# >= 2)) || fail2_msg 0 rt_missing_option_value "$1"
+        [[ -n $2 ]] || fail2_msg 0 rt_empty_option_value "$1"
+        case $1 in
+          --as) ACTOR=$2 ;; --len) len=$2 ;; --sha256) sha=${2,,} ;; --expect) EXPR[0]=$2 ;;
+          --reject) REJ[0]=$2 ;; --timeout) TMO[0]=$2 ;; --in) SVAR_IN=$2 ;;
+        esac
+        shift 2 ;;
       --wsl) kind=wsl; shift ;;
       --no-auto) shift ;;
       --brief) SVAR_BRIEF=1; shift ;;
-      --in) SVAR_IN=${2-}; shift 2 ;;
       -s) from_stdin=1; shift ;;
-      -c) cmd=${2-}; have=1; shift 2; break ;;
+      # -c '' は前から「中身の無い命令」で止まる。値の無い -c は、値が要る / an empty -c stops as an empty command, as before
+      -c) (($# >= 2)) || fail2_msg 0 rt_missing_option_value "$1"
+        cmd=$2; have=1; shift 2; break ;;
       --argv-sha256) RECV_JSON="{\"args\":$#}"; refuse rt_argv_misplaced ;;
       *) fail2_msg 0 rt_unknown_arg "$1" ;;
     esac
@@ -3357,6 +3374,9 @@ main() {
       --as|--again|--in|--again-stale)
         ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
         ((n++))
+        # 0.24.1: 空の値は、付けなかったのと同じになって黙って外れていた。--again "" は新しい走りとして最初から走り、外へ効く行を二度走らせた（イシュー #1）
+        # 0.24.1: an empty value used to read as "not given": --again "" started a fresh run and repeated side effects (issue #1)
+        [[ -n ${!n} ]] || fail2_msg 0 rt_empty_option_value "$a"
         case $a in --as) ACTOR=${!n} ;; --again) AGAIN_FROM=${!n} ;; --in) SVAR_IN=${!n} ;; --again-stale) AGAIN_STALE=${!n} ;; esac
         ((n++)) ;;
       --sub)
