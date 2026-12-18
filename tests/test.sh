@@ -1469,6 +1469,43 @@ ok empty_pattern_reject '((RC == 2)) && has "型が空" && [[ ! -e $T/ev/evdeco 
 # 環境変数（SVAR_AS・SVAR_IN）は今までどおり、空なら無いのと同じ（ここは変えていない）
 OUT=$(cd "$T/ev" && SVAR_AS= SVAR_IN= bash "$SVAR" "$T/ev.svar" 2>&1); RC=$?
 ok empty_env_unset '((RC == 0)) && [[ $(<"$T/ev/evmark") == xx ]]'
+# --- 0.24.2: 記術の頭の UTF-8 BOM は一つだけ読み飛ばす。前は名乗りが読めず、Missing actor の終了 2 だった
+mkdir -p "$T/bom"
+printf '\xef\xbb\xbfAs t, plz.\nb = sh("printf q")\n' >"$T/bom/bom.svar"
+OUT=$(bash "$SVAR" "$T/bom/bom.svar" 2>&1); RC=$?
+ok bom_first '((RC == 0)) && field b "\"out\":\"q\""'
+OUT=$(bash "$SVAR" - <"$T/bom/bom.svar" 2>&1); RC=$?
+ok bom_stdin '((RC == 0)) && field b "\"out\":\"q\""'
+printf '\xef\xbb\xbf#!/usr/bin/env svar\nAs t, plz.\nb = sh("printf q")\n' >"$T/bom/shebang.svar"
+OUT=$(bash "$SVAR" "$T/bom/shebang.svar" 2>&1); RC=$?
+ok bom_shebang '((RC == 0)) && has "\"shebang\":\"/usr/bin/env svar\""'
+# 名乗りの無い素の bash のファイル: BOM を外したので写しで走る（元の道で走ると、bash が BOM を命令の名に読む）
+printf '\xef\xbb\xbfprintf p\n' >"$T/bom/pure.sh"
+OUT=$(bash "$SVAR" --as t "$T/bom/pure.sh" 2>&1); RC=$?
+ok bom_pure '((RC == 0)) && has "\"out\":\"p\""'
+# 読み飛ばすのは頭の一つだけ。二つ目は字のまま残るので、今までどおり名乗りが読めずに止まる
+printf '\xef\xbb\xbf\xef\xbb\xbfAs t, plz.\nb = sh("printf q")\n' >"$T/bom/two.svar"
+OUT=$(bash "$SVAR" "$T/bom/two.svar" 2>&1); RC=$?
+ok bom_only_one '((RC == 2))'
+# --- 0.24.2: sh の行の頭の $_ は、bash が始まった時の値。前は罠を置いた trap の最後の引数「EXIT」だった。呼んだ人の BASH_ENV があれば、その最後の命令が残した値（素の bash と同じ）
+mkdir -p "$T/us"
+cat >"$T/us/u.svar" <<'E'
+As t, plz.
+u = sh("printf '%s' \"$_\"")
+E
+OUT=$(bash "$SVAR" "$T/us/u.svar" 2>&1); RC=$?
+ok underscore_start '((RC == 0)) && [[ $(line_of u) == *"\"out\":\""*"bash\""* ]]'
+printf ': fromuser\n' >"$T/us/f.sh"
+OUT=$(BASH_ENV="$T/us/f.sh" bash "$SVAR" "$T/us/u.svar" 2>&1); RC=$?
+ok underscore_user_env '((RC == 0)) && field u "\"out\":\"fromuser\""'
+# 呼んだ人の BASH_ENV が自分で置いた RETURN の罠は、svar が拾い終えた後も残す（素の bash と同じ）
+printf "trap ': userret' RETURN\n" >"$T/us/r.sh"
+cat >"$T/us/r.svar" <<'E'
+As t, plz.
+r = sh("trap -p RETURN")
+E
+OUT=$(BASH_ENV="$T/us/r.sh" bash "$SVAR" "$T/us/r.svar" 2>&1); RC=$?
+ok underscore_user_trap '((RC == 0)) && field r "userret"'
 printf '\n%s 通過 / %s 通らなかった / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"

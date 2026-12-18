@@ -1,3 +1,16 @@
+# Svar 0.24.2 validation
+
+Two fixes. Measured on 2026-12-18. `bin/svar` SHA-256 `e483d2d88768a01efeff9e8bfa1eec627ab012fd0c48341b7fcbb332b5e4f14e`.
+
+- One UTF-8 byte order mark (`EF BB BF`) at the start of a script is skipped, for a file and for standard input. Windows PowerShell 5.1 and some editors write it; with 0.24.1 it hid the actor line and the run stopped with exit 2 (`Missing actor`). When the mark was removed, a plain Bash file runs from the copy, not from the original path (Bash would read the mark as part of the first command name). A second mark stays as text. This was hole 20 of `docs/HOLES.md`.
+- `$_` at the start of an `sh` line is what plain Bash gives. Since 0.16.0 the `BASH_ENV` that reads the last pipeline left `EXIT`, the last argument of its `trap` command. It now saves `$_` first and gives it back at the end; with a caller's `BASH_ENV`, a `RETURN` trap keeps the `$_` that file's last command left, and the trap is removed only while it is still Svar's own.
+- Windows Git Bash 5.3.15: `tests/test.sh` 447 passed, 0 did not pass, 3 skipped (0.24.1: 439 and 3); `tests/nopython.sh` 422 passed, 28 skipped; compat 88; l4-io 41 (2 skipped); l4-resume 104; l4-text 8; laws 32 runs; langs 87 checks; service-cleanup passed.
+- WSL Bash 5.3.9: `tests/test.sh` 384 passed, 0 did not pass, 0 skipped (0.24.1: 376); `tests/nopython.sh` 378 passed, 6 skipped; compat 88; l4-io 49; l4-resume 104; l4-text 8; laws 32 runs; langs 89 checks; service-cleanup passed.
+- The 8 new checks are the sections `bom_first` and `underscore_start` of `tests/test.sh`.
+- New mutations `bom_kept`, `bom_pure_orig`, `underscore_lost`, `underscore_user_lost` and `underscore_trap_dropped`: 5 red of 5 on both systems (caught by `bom_first`, `bom_pure`, `underscore_start`, `underscore_user_env` and `underscore_user_trap`).
+- The whole inventory on WSL: 220 red, 15 skipped, 0 green, 1 not applied, 102 seconds. The one not applied was `pipe_left_user_env`: the step it removes (reading the caller's `BASH_ENV`) moved into the new `if` block. Its replacement now follows the new text, and it is red on both systems (caught by `pipe_left_keeps_user_env`). The whole inventory was not run again on Windows for this release.
+- The suites ran side by side: nine suites on each system at once. The longest were Windows `tests/test.sh` (695 seconds) and `tests/nopython.sh` (681 seconds).
+
 # Svar 0.24.1 validation
 
 One fix, from issue #1 (an outside report): an option given an empty value, or given no value at all, is refused before anything runs, and so is an empty `@expect("")` or `@reject("")`. `bin/svar` SHA-256 `243a432b81b36aa88f1f4f98b3753eda861df11cd3dc6386393a02ed6db7ae26`.

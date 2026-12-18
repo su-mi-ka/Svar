@@ -27,7 +27,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.24.1
+SVAR_VERSION=0.24.2
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -1212,6 +1212,12 @@ load() {
   text=$(cat -- "$src"; printf x)
   if [[ -n $tf ]]; then rm -f -- "$tf"; fi
   text=${text%x}
+  # 0.24.2: 頭の UTF-8 BOM を一つだけ読み飛ばす（Windows PowerShell 5.1 や、BOM を付けて保存する編集器が付ける）。
+  # 前は名乗りが読めず、Missing actor の終了 2 で止まっていた。外した時は元のファイルと字が違うので、
+  # 名乗りの無い素の bash のファイルも、元の道ではなく写しで走らせる（元の道だと bash が BOM を命令の名に読む）
+  # 0.24.2: one leading UTF-8 BOM is skipped (Windows PowerShell 5.1 and some editors add it); it used to hide the
+  # actor line (exit 2). Once removed, the bytes differ from the file, so a plain Bash file runs from the copy
+  local bom=0; if [[ $text == $'\xef\xbb\xbf'* ]]; then text=${text#$'\xef\xbb\xbf'}; bom=1; fi
   local crlf=0; [[ $text == *$'\r\n'* ]] && crlf=1
   # CRLF だけを LF にする。単独の CR は残す（塊の途中でも、ファイルの終わりでも。一字も変えない）
   text=${text//$'\r\n'/$'\n'}
@@ -1256,7 +1262,7 @@ load() {
         for ((k = SRCI; k < ${#SRC[@]}; k++)); do BTXT+=$'\n'${SRC[k]}; done
         # 元のファイルが、いま読んだ字と一字も違わない（CRLF を直していない）なら、写しではなく元の道で走らせる。
         # $0 と BASH_SOURCE が台本自身を指すので、台本の隣の物を読む bash の台本がそのまま通る
-        if [[ $1 != - && -f $1 ]] && ((!crlf)); then
+        if [[ $1 != - && -f $1 ]] && ((!crlf && !bom)); then
           PURE_ORIG=$1
           [[ -n $SVAR_IN && $PURE_ORIG != /* && ! $PURE_ORIG =~ ^[A-Za-z]:[\\/] ]] && PURE_ORIG=$PWD/$PURE_ORIG
         fi
@@ -1571,12 +1577,18 @@ run_call() {
 put() { printf '%s' "$3" >"$W/$1.$2"; }
 # 0.16.0: sh の行の BASH_ENV。罠の書き先を読んだら、子へ漏らさない（子の bash は罠を置かない）。呼んだ人の BASH_ENV は後で読む
 # 0.16.0: BASH_ENV for sh lines. It hides its own variables from children, then sources the caller's BASH_ENV
-PIPE_ENV='__svar_po=${SVAR_PIPE_OUT-}; __svar_ub=${SVAR_USER_BASH_ENV-}
+# 0.24.2: 始まった時の $_ を控えて、最後に戻す。前は罠を置いた trap の最後の引数「EXIT」が残り、素の bash と違っていた。
+# 呼んだ人の BASH_ENV がある時は、その中の最後の命令が残した $_ を RETURN の罠で拾って戻す（素の bash と同じ）
+# 0.24.2: $_ is saved at the start and given back at the end; it used to be EXIT, the last argument of the trap
+# command. With a caller's BASH_ENV, a RETURN trap keeps the $_ its last command left, as plain Bash does
+PIPE_ENV='__svar_u=$_; __svar_po=${SVAR_PIPE_OUT-}; __svar_ub=${SVAR_USER_BASH_ENV-}
 unset BASH_ENV SVAR_PIPE_OUT SVAR_USER_BASH_ENV
 svar_path() { if command -v cygpath >/dev/null 2>&1; then LC_ALL=C.UTF-8 cygpath -m -- "$1"; else printf "%s\n" "$1"; fi; }
 svar_native() { ( unset MSYS_NO_PATHCONV; exec "$@" ); }
 [[ -n $__svar_po ]] && trap '\''__svar_ps=("${PIPESTATUS[@]}" "$?"); { printf "%s\n" "${__svar_ps[*]}"; declare -F; alias -p; } >"$__svar_po" 2>/dev/null'\'' EXIT
-[[ -n $__svar_ub ]] && . "$__svar_ub"'
+if [[ -n $__svar_ub ]]; then trap '\''__svar_u=$_'\'' RETURN; : "$__svar_u"; . "$__svar_ub"
+  [[ $(trap -p RETURN) == "trap -- '\''__svar_u=\$_'\'' RETURN" ]] && trap - RETURN; fi
+: "$__svar_u"'
 # pipe_left 行 置き場の頭 — 終了 0 の sh の行で、最後に走った | の左のどれかが 0 以外（SIGPIPE の 141 は除く）で
 # 終わっていたら、ok と言わずに unknown にする（0.16.0）。通らなかったのか grep の 0 件なのかは分からないので err にはしない。
 # 成功の条件（@strict・@expect・@reject・@verify）を書いた行は、書いた条件で判じる
