@@ -1506,6 +1506,146 @@ r = sh("trap -p RETURN")
 E
 OUT=$(BASH_ENV="$T/us/r.sh" bash "$SVAR" "$T/us/r.svar" 2>&1); RC=$?
 ok underscore_user_trap '((RC == 0)) && field r "userret"'
+# --- 0.24.3: 外からの報告（issue #2〜#6）。--again の write の出力の検査・Broken pipe の字と終了・照合の道具の欠けと誤り・組の確定を待つ行の再開・単独の行の @undo と @after()
+mkdir -p "$T/i243"
+# #2: 書き直さない write でも、@expect・@reject は今回も通す。前に通らなかったなら今回も通らず、成功の側（?.）は動かない
+for chk in '@expect("^approved$")' '@reject("^draft$")'; do
+  rm -rf "$T/i243/w"; mkdir -p "$T/i243/w"
+  cat >"$T/i243/w.svar" <<E
+As t, plz.
+$chk w = write("draft") <<'EOF'
+text
+EOF
+next = w?.say("accepted")
+E
+  OUT=$(bash "$SVAR" --in "$T/i243/w" "$T/i243/w.svar" 2>&1); RC=$?; W1=$(work_of)
+  ok i243_write_check_first '((RC == 1)) && field w "\"state\":\"err\"" && field next "\"state\":\"skipped\""'
+  OUT=$(bash "$SVAR" --in "$T/i243/w" --again "$W1" "$T/i243/w.svar" 2>&1); RC=$?
+  ok i243_write_check_again '((RC == 1)) && field w "\"state\":\"err\"" && field w "\"reused\":true" && field next "\"state\":\"skipped\"" && ! field next accepted'
+done
+# 通る条件では書き直さず、@verify は今回も読み戻す（読み戻すたびに印のファイルへ一行足す）
+rm -rf "$T/i243/v"; mkdir -p "$T/i243/v"
+cat >"$T/i243/v.svar" <<'E'
+As t, plz.
+@expect("^draft$") @verify(sh("echo r >> vcount; grep -q text draft")) w = write("draft") <<'EOF'
+text
+EOF
+E
+OUT=$(bash "$SVAR" --in "$T/i243/v" "$T/i243/v.svar" 2>&1); RC=$?; W1=$(work_of)
+ok i243_write_pass_first '((RC == 0)) && field w "\"state\":\"ok\"" && [[ $(wc -l <"$T/i243/v/vcount") -eq 1 ]]'
+OUT=$(bash "$SVAR" --in "$T/i243/v" --again "$W1" "$T/i243/v.svar" 2>&1); RC=$?
+ok i243_write_pass_again '((RC == 0)) && field w "\"state\":\"ok\"" && field w "\"reused\":true" && field w "\"attempts\":0" && [[ $(wc -l <"$T/i243/v/vcount") -eq 2 ]]'
+# #3: Broken pipe の字が免じるのは、読み手に閉じられた書き手の終わり方（1・101・120）だけ。終了 7 は字があっても通らない
+cat >"$T/i243/p.svar" <<'E'
+As t, plz.
+early = sh("echo EPIPE >&2; bash -c 'exit 7' | cat")
+go = early?.say("accepted")
+plain = sh("bash -c 'exit 7' | cat")
+writer = sh("sh -c 'echo x; echo Broken pipe >&2; exit 1' | cat")
+rust = sh("sh -c 'echo x; echo Broken pipe >&2; exit 101' | cat")
+E
+OUT=$(bash "$SVAR" "$T/i243/p.svar" 2>&1); RC=$?
+ok i243_epipe_status '((RC == 1)) && field early "\"state\":\"err\"" && field go "\"state\":\"skipped\"" && field plain "\"state\":\"err\""'
+ok i243_epipe_writer 'field writer "\"state\":\"ok\"" && field rust "\"state\":\"ok\""'
+# #4: grep の終了 2 以上は「当たらない」ではない。確かめられなかったので ok と言わない（成功の側は動かない）
+REALGREP=$(type -P grep)
+mkdir -p "$T/i243/fg"
+printf '%s\n' '#!/bin/bash' 'for a; do [[ $a == zz243 && $# -gt 3 ]] && exit 2; done' "exec \"$REALGREP\" \"\$@\"" >"$T/i243/fg/grep"
+chmod +x "$T/i243/fg/grep"
+cat >"$T/i243/g.svar" <<'E'
+As t, plz.
+@expect("zz243") e = say("hello")
+@reject("zz243") r = say("hello")
+go2 = e?.say("ran")
+E
+OUT=$(PATH="$T/i243/fg:$PATH" bash "$SVAR" "$T/i243/g.svar" 2>&1); RC=$?
+ok i243_judge_unchecked '((RC == 3)) && field e "\"state\":\"unknown\"" && field e "確かめられなかった" && field r "\"state\":\"unknown\"" && field go2 "\"state\":\"skipped\""'
+# 前の走りと同じ仕事かを cmp で比べられない時は、外へ効く行を二度走らせず、前の結果のまま unknown。読むだけの行は走り直す
+mkdir -p "$T/i243/fc" "$T/i243/s2"
+printf '%s\n' '#!/bin/bash' 'exit 2' >"$T/i243/fc/cmp"; chmod +x "$T/i243/fc/cmp"
+cat >"$T/i243/s2.svar" <<'E'
+As t, plz.
+submit = sh("printf x >> count")
+look = say("seen")
+E
+OUT=$(bash "$SVAR" --in "$T/i243/s2" "$T/i243/s2.svar" 2>&1); RC=$?; W1=$(work_of)
+ok i243_cmp_first '((RC == 0)) && [[ $(wc -c <"$T/i243/s2/count") -eq 1 ]]'
+OUT=$(PATH="$T/i243/fc:$PATH" bash "$SVAR" --in "$T/i243/s2" --again "$W1" "$T/i243/s2.svar" 2>&1); RC=$?
+ok i243_cmp_unchecked '((RC == 3)) && [[ $(wc -c <"$T/i243/s2/count") -eq 1 ]] && field submit "\"state\":\"unknown\"" && field submit "比べられなかった" && field look "\"state\":\"ok\"" && ! field look reused'
+# 道具そのものが無ければ、記術を読む前に止める（終了 2・欠けた名前を JSON に）。PATH から一つだけ外す試しは Linux だけ
+# （Windows では msys の DLL ごと写さないと bash が起きない）
+case ${OSTYPE:-} in
+  msys*|cygwin*) ((SKIP += 2)); SKIPNOTE+=("i243_missing_grep・i243_missing_cmp（PATH から道具を一つだけ外す試しは Windows では組めない）") ;;
+  *)
+    mkdir -p "$T/i243/tools" "$T/i243/s3"
+    for tool in bash basename cat chmod cp cut date dirname env grep head id ln mkdir mktemp mv od readlink rm sed sha256sum sort tail timeout tr uname wc cmp sleep stat touch; do
+      p=$(type -P "$tool") && ln -sf "$p" "$T/i243/tools/$tool"
+    done
+    printf '%s\n' 'As t, plz.' '@reject("blocked") gate = say("blocked")' >"$T/i243/gate.svar"
+    printf '%s\n' 'As t, plz.' 'submit = sh("printf x >> count")' >"$T/i243/send.svar"
+    rm -f "$T/i243/tools/grep"
+    OUT=$(PATH="$T/i243/tools" bash "$SVAR" "$T/i243/gate.svar" 2>&1); RC=$?
+    ok i243_missing_grep '((RC == 2)) && has "\"missing\":[\"grep\"]" && ! has "\"name\":\"gate\""'
+    ln -sf "$REALGREP" "$T/i243/tools/grep"; rm -f "$T/i243/tools/cmp"
+    OUT=$(PATH="$T/i243/tools" bash "$SVAR" --in "$T/i243/s3" "$T/i243/send.svar" 2>&1); RC=$?
+    ok i243_missing_cmp '((RC == 2)) && has "\"missing\":[\"cmp\"]" && [[ ! -e $T/i243/s3/count ]]' ;;
+esac
+# #5: 組（@tx）の行の間に組の確定を待つ行があっても、--again で待ちが輪にならない。a・b・c と a・c・b、並べる数 1 と 4
+for order in abc acb; do
+  for par in 1 4; do
+    rm -rf "$T/i243/x"; mkdir -p "$T/i243/x"
+    {
+      printf '%s\n' 'As t, plz.' "@tx(G) a = write(\"artifact\") <<'EOF'" 'ready' 'EOF'
+      if [[ $order == abc ]]; then
+        printf '%s\n' 'b = a?.sh("cat artifact; echo b >> bcount")' '@tx(G) c = sh("echo c >> ccount")'
+      else
+        printf '%s\n' '@tx(G) c = sh("echo c >> ccount")' 'b = a?.sh("cat artifact; echo b >> bcount")'
+      fi
+    } >"$T/i243/x.svar"
+    OUT=$(SVAR_PAR=$par bash "$SVAR" --in "$T/i243/x" "$T/i243/x.svar" 2>&1); RC=$?; W1=$(work_of)
+    ok i243_tx_wait_first '((RC == 0)) && field b "\"out\":\"ready\""'
+    OUT=$(SVAR_PAR=$par bash "$SVAR" --in "$T/i243/x" --again "$W1" "$T/i243/x.svar" 2>&1); RC=$?
+    ok i243_tx_wait_again '((RC == 0)) && field a "\"attempts\":0" && field b "\"reused\":true" && field c "\"reused\":true" && [[ $(wc -l <"$T/i243/x/bcount") -eq 1 && $(wc -l <"$T/i243/x/ccount") -eq 1 ]]'
+  done
+done
+# 組の確定を待つ行と組の行の間に、ほかの外へ効く行があっても輪にならない
+rm -rf "$T/i243/y"; mkdir -p "$T/i243/y"
+cat >"$T/i243/y.svar" <<'E'
+As t, plz.
+@tx(H) h = write("f") <<'EOF'
+x
+EOF
+k = h?.sh("cat f")
+m = sh("echo m >> mcount")
+@tx(H) u = sh("echo u >> ucount")
+E
+OUT=$(bash "$SVAR" --in "$T/i243/y" "$T/i243/y.svar" 2>&1); RC=$?; W1=$(work_of)
+ok i243_tx_wait_between_first '((RC == 0)) && field k "\"out\":\"x\""'
+OUT=$(bash "$SVAR" --in "$T/i243/y" --again "$W1" "$T/i243/y.svar" 2>&1); RC=$?
+ok i243_tx_wait_between_again '((RC == 0)) && field k "\"reused\":true" && field m "\"reused\":true" && field u "\"reused\":true" && [[ $(wc -l <"$T/i243/y/mcount") -eq 1 && $(wc -l <"$T/i243/y/ucount") -eq 1 ]]'
+# #6: 単独の行の @undo と @after() は次の文に付く。行の番号のほかは、同じ行に書いた時と同じ計画と結果
+printf '%s\n' 'As t, plz.' 'work = sh("exit 7")' '@undo back = work!.say("rolled back")' >"$T/i243/u1.svar"
+printf '%s\n' 'As t, plz.' 'work = sh("exit 7")' '@undo' 'back = work!.say("rolled back")' >"$T/i243/u2.svar"
+P1=$(bash "$SVAR" --plan "$T/i243/u1.svar" 2>&1 | sed 's/"line":[0-9]*//g'); OUT=$(bash "$SVAR" --plan "$T/i243/u2.svar" 2>&1); RC=$?
+ok i243_undo_alone_plan '((RC == 0)) && has "\"undo\":true" && ! has "\"name\":\"bash:" && [[ $(sed "s/\"line\":[0-9]*//g" <<<"$OUT") == "$P1" ]]'
+OUT=$(bash "$SVAR" "$T/i243/u2.svar" 2>&1); RC=$?
+ok i243_undo_alone_run '((RC == 1)) && has "\"undone\":[\"work\"]" && ! has "\"rescued\":[\"work\"]" && ! has "\"code\":127"'
+for pair in 'work = sh("true")|@after()' 'seed = sh("true")|@after(seed)'; do
+  first=${pair%%|*} mark=${pair#*|}
+  printf '%s\n' 'As t, plz.' "$first" "$mark next = say(\"next\")" >"$T/i243/a1.svar"
+  printf '%s\n' 'As t, plz.' "$first" "$mark" 'next = say("next")' >"$T/i243/a2.svar"
+  P1=$(bash "$SVAR" --plan "$T/i243/a1.svar" 2>&1 | sed 's/"line":[0-9]*//g'); OUT=$(bash "$SVAR" --plan "$T/i243/a2.svar" 2>&1); RC=$?
+  ok i243_after_alone_plan '((RC == 0)) && has "\"after\":" && ! has "\"name\":\"bash:" && [[ $(sed "s/\"line\":[0-9]*//g" <<<"$OUT") == "$P1" ]]'
+  OUT=$(bash "$SVAR" "$T/i243/a2.svar" 2>&1); RC=$?
+  ok i243_after_alone_run '((RC == 0)) && field next "\"out\":\"next\""'
+done
+# 後ろに文の無い印だけの行は、今までどおり止める（終了 2・印の行を名指す）
+printf '%s\n' 'As t, plz.' 'work = sh("true")' '@after()' >"$T/i243/a3.svar"
+OUT=$(bash "$SVAR" "$T/i243/a3.svar" 2>&1); RC=$?
+ok i243_after_alone_eof '((RC == 2)) && has "3 行目"'
+printf '%s\n' 'As t, plz.' 'work = sh("exit 7")' '@undo' >"$T/i243/u3.svar"
+OUT=$(bash "$SVAR" "$T/i243/u3.svar" 2>&1); RC=$?
+ok i243_undo_alone_eof '((RC == 2)) && has "3 行目"'
 printf '\n%s 通過 / %s 通らなかった / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"

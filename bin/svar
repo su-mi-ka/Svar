@@ -27,7 +27,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.24.2
+SVAR_VERSION=0.24.3
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -335,6 +335,10 @@ declare -A MSG_EN=(
   [rt_reply_literal]='Passed to Bash unchanged (Svar does not substitute inside Bash blocks): %s'
   [rt_literal_item]='%s (line %s)'
   [rt_line_lost]='the step ended without recording a result'
+  [rt_wait_stuck]='the step never started: what it waited for never finished'
+  [rt_missing_tools]='a command Svar uses to check results was not found: %s (nothing ran)'
+  [rt_judge_unchecked]='could not check %s (grep exited %s), so the step is not counted as passed'
+  [rt_again_uncompared]='could not compare with the earlier run (cmp did not finish), so the step was not run again; the earlier result is kept as unknown'
   [rt_hello_prompt]='svar Hello, world - sudo password: '
   [rt_human_reason]='(no reason given: a person said Hello, world)'
   [rt_expand_depth]='svar calls are nested more than %s levels deep (SVAR_EXPAND_DEPTH). Nothing in this script ran.'
@@ -549,6 +553,10 @@ declare -A MSG_JA=(
   [rt_reply_literal]='bash の塊の中なので、埋めずにそのまま bash へ渡した（svar は bash の塊の中を埋めない）: %s'
   [rt_literal_item]='%s（%s 行目）'
   [rt_line_lost]='行が結果を残さずに終わった'
+  [rt_wait_stuck]='行が始まらなかった（待つ相手が終わらなかった）'
+  [rt_missing_tools]='結果を確かめるのに使う命令が見つからない: %s（一行も走らせていない）'
+  [rt_judge_unchecked]='%s を確かめられなかった（grep が終了 %s）。通ったとは言わない'
+  [rt_again_uncompared]='前の走りと同じ仕事かを比べられなかった（cmp が終わらない）。走らせ直さず、前の結果のまま unknown にした'
   [rt_hello_prompt]='svar Hello, world — sudo のパスワード: '
   [rt_human_reason]='（理由なし: 人間が Hello, world と名乗った）'
   [rt_expand_depth]='svar の呼び出しが %s 段より深い（SVAR_EXPAND_DEPTH）。この記術は一行も走らせていない'
@@ -670,7 +678,7 @@ fail2() { # 記術が読めない。一行も走らせずに止まる
   # svar の呼び出しの子なら、親が読めるように「行番号<TAB>訳」を標準エラーにも出す
   # A child started by a svar call also prints "line<TAB>reason" on stderr for its parent
   ((SUBDEPTH)) && printf '%s\t%s\n' "$1" "$2" >&2
-  printf '{"state":"err","line":%s,"note":%s}\n' "$1" "$m"
+  printf '{"state":"err","line":%s,"note":%s%s}\n' "$1" "$m" "${FAIL2_EXTRA:+,$FAIL2_EXTRA}"
   exit 2
 }
 fail2_msg() {
@@ -794,6 +802,18 @@ empty_cmd() {
     return 1
   done <<<"$2"
   return 0
+}
+# 0.24.3: need_tools 名… — 結果を確かめるのに使う道具が在るか。無ければ一行も走らせずに止め、欠けた名前を JSON にも残す（issue #4）。
+# grep と cmp の終了 1 は「当たらない」「違う」。起動できない時の 127 を同じに読むと、@reject が通り、外へ効く行が --again で二度走る
+# 0.24.3: need_tools NAME... - stop before anything runs when a command used to check results is missing, and name it
+# in the JSON (issue #4). grep's and cmp's 127 would otherwise read like their exit 1, "no match" and "different"
+need_tools() {
+  local t q='' miss=()
+  for t in "$@"; do type -P "$t" >/dev/null 2>&1 || miss+=("$t"); done
+  ((${#miss[@]})) || return 0
+  for t in "${miss[@]}"; do q+=${q:+,}\"$t\"; done
+  FAIL2_EXTRA="\"missing\":[$q]"
+  fail2_msg 0 rt_missing_tools "${miss[*]}"
 }
 check_re() { # 読めない正規表現は走らせる前に止める
   local rc; grep -Eq -- "$1" </dev/null 2>/dev/null; rc=$?
@@ -1158,7 +1178,11 @@ is_stmt() { [[ $1 =~ $RE_ST || $1 =~ $RE_STA ]]; }
 # An annotation-only line (such as @timeout(60) with no statement on it) attaches to the next statement (0.13.0).
 # Only a known mark name, or @name(something) - always a syntax error in bash - is read as one, so bash functions
 # named @notice, and their definitions @notice() { ... }, stay plain bash
-RE_ANNO_ONLY="^@(idem|pure|strict|in|serve|timeout|expect|reject|verify|hold|tx)([${SP}(]|\$)|^@[a-z_]+\\([^)]"
+# 0.24.3: @after と @undo も印の名前に入れる。前は名前の列に無く、@after() は中身の無い括弧なので @名前(中身) にも当たらず、
+# 単独の行に書くと次の文に付かずに素の bash の行になっていた（issue #6）
+# 0.24.3: @after and @undo are mark names too. They were missing, and @after() has empty parentheses, so on a line of
+# their own they became plain Bash lines instead of attaching to the next statement (issue #6)
+RE_ANNO_ONLY="^@(idem|pure|strict|in|serve|timeout|expect|reject|verify|hold|tx|after|undo)([${SP}(]|\$)|^@[a-z_]+\\([^)]"
 # bare_complete — 続いている素の bash が、文として閉じているか（引用・複合文・ヒアドキュメント・行末の \ の途中でないか）。
 # 途中なら、svar の文に見える行も bash の字（ヒアドキュメントの中身など）として、その塊へ続ける
 bare_complete() {
@@ -1330,6 +1354,8 @@ load() {
 # ---------- 走らせる ----------
 W=''
 PURE_ORIG=''   # 名乗りの行が無いファイルの、元の道（その道のまま bash に渡す）
+FAIL2_EXTRA='' # 0.24.3: 止まった時の JSON に足す欄（欠けた道具の名前など）/ extra fields for the JSON of a refusal
+SKIPW=()       # 0.24.3: --again で、行が待たない上の行（その行を前へ跳ぶ待ちで待つ行）/ lines a step does not wait for on --again
 interp() { # interp 結果の変数 文字 自分 受け手 [読む側の種類]
   local rest=$2 out='' m nm f j v
   while [[ $rest =~ $RE_INTERP ]]; do
@@ -1876,7 +1902,11 @@ pipe_known() {
   for ((k = 0; k < n - 1; k++)); do
     s=${ps[k]}
     [[ $s == 0 || $s == 141 ]] && continue
-    ((bp)) && continue
+    # 0.24.3: Broken pipe の字が説明するのは、読み手に閉じられた書き手の終わり方（Python・Node・Ruby は 1、Rust は 101、
+    # Python が終わり際に書き出せなかった時は 120）だけ。ほかの終了（7 など）は、同じ行の標準エラーに字があっても免じない（issue #3）
+    # 0.24.3: the text explains only how a writer ends when its reader has closed (1 for Python, Node and Ruby, 101 for Rust,
+    # 120 when Python cannot flush at exit). Any other status, such as 7, is not excused by it (issue #3)
+    ((bp)) && [[ $s == 1 || $s == 101 || $s == 120 ]] && continue
     pipe_name "${PSEQ[k]}"
     [[ -n $PNM ]] || return 1
     # 走り終えた時その名が関数か別名なら、命令の決まりは使えない（grep という名の関数を grep と読まない）
@@ -1898,11 +1928,21 @@ pipe_known() {
   if [[ -n $ans ]]; then msg rt_pipe_left_answered "$ans"; JREASON=$MSG; fi
   return 0
 }
+# 0.24.3: grep の終了 1 だけが「当たらない」。2 以上（読めない・起動できない）は確かめられなかったので、ok とは言わない（issue #4）
+# 0.24.3: only grep's exit 1 means "no match". 2 or more (an unreadable file, no grep) means nothing was checked (issue #4)
 judge_output() {
-  local i=$1 P=$2
+  local i=$1 P=$2 rc
   JST=ok JREASON=''
-  if [[ -n ${EXPR[i]} ]] && ! grep -Eq -- "${EXPR[i]}" "$P.out"; then msg rt_expect_failed; JST=err JREASON=$MSG; fi
-  if [[ $JST == ok && -n ${REJ[i]} ]] && grep -Eq -- "${REJ[i]}" "$P.out" "$P.err"; then msg rt_reject_matched; JST=err JREASON=$MSG; fi
+  if [[ -n ${EXPR[i]} ]]; then
+    grep -Eq -- "${EXPR[i]}" "$P.out"; rc=$?
+    if ((rc == 1)); then msg rt_expect_failed; JST=err JREASON=$MSG
+    elif ((rc > 1)); then msg rt_judge_unchecked @expect "$rc"; JST=unknown JREASON=$MSG; fi
+  fi
+  if [[ $JST == ok && -n ${REJ[i]} ]]; then
+    grep -Eq -- "${REJ[i]}" "$P.out" "$P.err"; rc=$?
+    if ((rc == 0)); then msg rt_reject_matched; JST=err JREASON=$MSG
+    elif ((rc > 1)); then msg rt_judge_unchecked @reject "$rc"; JST=unknown JREASON=$MSG; fi
+  fi
 }
 # An absent monitor log is the older path (e.g. a timed read). A signal
 # diagnostic means the deadline fired. A quiet 137 can also mean that the
@@ -2207,13 +2247,20 @@ load_prev() {
   done
   ((${#PREV[@]})) || fail2_msg 0 rt_again_empty "$AGAIN_FROM"
 }
-same_work() { # same_work 行 — 前の走りと同じ仕事か
-  local i=$1 j d dj f k
+# same_file 前 今 — 0 同じ・1 違う（どちらかが無い時も）・2 比べられなかった（cmp が読めない・起動できない。0.24.3・issue #4）
+# same_file EARLIER NOW - 0 same, 1 different (also when either is missing), 2 could not compare (0.24.3, issue #4)
+same_file() {
+  [[ -f $1 && -f $2 ]] || return 1
+  cmp -s -- "$1" "$2"
+  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+}
+same_work() { # same_work 行 — 前の走りと同じ仕事か（0 同じ・1 違う・2 比べられなかった）
+  local i=$1 j d dj f k r
   j=${PREV[${NAME[i]}]-}; [[ -n $j ]] || return 1
-  cmp -s "$AGAIN_FROM/$j.tpl" "$W/$i.tpl" || return 1
+  same_file "$AGAIN_FROM/$j.tpl" "$W/$i.tpl"; r=$?; ((r == 0)) || return "$r"
   for d in ${DEPS[i]}; do
     dj=${PREV[${NAME[d]}]-}; [[ -n $dj ]] || return 1
-    for f in state code out err; do cmp -s "$AGAIN_FROM/$dj.$f" "$W/$d.$f" || return 1; done
+    for f in state code out err; do same_file "$AGAIN_FROM/$dj.$f" "$W/$d.$f"; r=$?; ((r == 0)) || return "$r"; done
   done
   # 素の bash の塊は、前の行の副作用に寄りかかっているかもしれない。前の行が一つでも走り直したなら、塊も走り直す。
   # 塊の後ろの行も同じ（いちばん近い前の塊が走り直したなら、走り直す）
@@ -2232,6 +2279,8 @@ upstream_ran() {
   if ((${AFTSET[$1]-0})); then read -ra ks <<<"${AFT[$1]-}"; else for ((k = 0; k < $1; k++)); do ks+=("$k"); done; fi
   for k in "${ks[@]}"; do
     ((TRIG[k])) || continue
+    # 0.24.3: この行を待つ上の行（SKIPW）は、まだ終わっていない。前の走りでもこの行の後に走った（issue #5）
+    [[ " ${SKIPW[$1]-} " == *" $k "* ]] && continue
     [[ -f $W/$k.reused || $(<"$W/$k.state") == skipped ]] && continue
     UPK=$k; return 0
   done
@@ -2244,7 +2293,7 @@ keep_prev() { # keep_prev 行 前の番号 — 前の走りの出力を、今回
 }
 # again_line 行 場所 命令 標準入力 — 前の走りの結果で決まるなら AST・AREASON に入れる。決まらなければ空のまま（ふつうに走らせる）
 again_line() {
-  local i=$1 j ps a b
+  local i=$1 j ps a b sw
   AST='' AREASON=''
   [[ -n ${SVK[i]} ]] && return 0     # 起こしたままにする行は、毎回起こす
   if [[ ${KIND[i]} == svar ]]; then
@@ -2258,8 +2307,20 @@ again_line() {
     return 0
   fi
   [[ -n $PURE_ORIG ]] && return 0  # A script can inspect its own path and bytes; execute it afresh.
-  same_work "$i" || return 0
+  same_work "$i"; sw=$?
+  ((sw == 1)) && return 0
   j=${PREV[${NAME[i]}]}; ps=$(<"$AGAIN_FROM/$j.state")
+  if ((sw == 2)); then
+    # 0.24.3: 前と同じ仕事かを比べられなかった（cmp が読めない・起動できない）。読むだけの行と @idem の行は走り直す。
+    # それ以外は、外へ二度効かせないように走らせず、前の結果のまま unknown にする（issue #4）
+    # 0.24.3: the earlier run could not be compared. Read-only and @idem steps run again; the others keep the earlier
+    # result as unknown instead of acting twice (issue #4)
+    ((PURE[i] || IDEM[i])) && return 0
+    [[ ${KIND[i]} == say || ${KIND[i]} == read ]] && return 0
+    keep_prev "$i" "$j"; put "$i" reused true
+    msg rt_again_uncompared; AST=unknown AREASON=$MSG
+    return 0
+  fi
   if [[ ${KIND[i]} == write ]]; then
     # 書く先が、今も渡す物と同じ中身のふつうのファイルなら、書き直さない（前が ok でも unknown でも）。
     # 中身が同じでも、読み戻し（@verify）があれば今回もう一度確かめる。通らなければ「できた」と言わない
@@ -2267,6 +2328,12 @@ again_line() {
     b=$( { [[ -z $2 ]] || cd -- "$2"; } 2>/dev/null && [[ -f $3 ]] && sha256sum <"$3" 2>/dev/null)
     [[ -n ${a%% *} && ${a%% *} == "${b%% *}" ]] || return 0
     keep_prev "$i" "$j"; put "$i" reused true
+    # 0.24.3: 書き直さなくても、出力の検査（@expect・@reject）は今回も通す。通らなければ、前と同じく通らない（issue #2）
+    # 0.24.3: even without rewriting, the output checks (@expect, @reject) run again; a failed check still fails (issue #2)
+    [[ -f $W/$i.out ]] || : >"$W/$i.out"
+    [[ -f $W/$i.err ]] || : >"$W/$i.err"
+    judge_output "$i" "$W/$i"
+    if [[ $JST != ok ]]; then AST=$JST AREASON=$JREASON; return 0; fi
     if [[ -n ${VKIND[i]} ]] && ! run_verify "$i" "$2"; then
       msg rt_write_verify_failed; AST=unknown AREASON=$MSG
     else
@@ -2410,10 +2477,10 @@ exec_line() {
   put "$i" done 1
 }
 # line_lost 行 — 起こした行が、結果を残さずに終わった（殺された・内部の誤り）。ok とは言わない
-line_lost() {
+line_lost() { # 0.24.3: 二つ目に訳の鍵を渡せる（始まらなかった行は rt_wait_stuck。結果を残さずに終わった行と分ける・issue #5）
   local i=$1 f
   check_msg_error
-  msg rt_line_lost
+  msg "${2:-rt_line_lost}"
   for f in out err; do [[ -f $W/$i.$f ]] || : >"$W/$i.$f"; done
   [[ -f $W/$i.code ]] || put "$i" code ''
   [[ -f $W/$i.tries ]] || put "$i" tries 0
@@ -2879,6 +2946,23 @@ wait_check() {
     wait_reach "$i"
     for ((j = i + 1; j < N; j++)); do [[ -n ${RV[j]-} ]] && NEED[i]+=" $j"; done
   done
+  # 0.24.3: --again では、外へ効きうる上の行が終わってから使い回しを決める（ready_line の TLOW）。上の行 d が前へ跳ぶ待ち
+  # （組の確定など）で、この行 i かその後ろの行を待つなら、d は i より先に終われない。待てば輪になる（issue #5）。
+  # そういう d は待たない（SKIPW）。待つのは、届く一番後ろの行が i より前の行だけ。こう決めると、待ちを足しても輪はできない
+  # 0.24.3: on --again a step waits for the side-effecting steps above it before deciding reuse. A step above that
+  # reaches this step or a later one through a forward wait (a group decision) cannot finish first; waiting for it
+  # would deadlock (issue #5). Only steps whose farthest reach is above this one are waited for, which adds no cycle
+  if [[ -n $AGAIN_FROM && -z $PURE_ORIG ]]; then
+    local -a far=()
+    for ((j = 0; j < N; j++)); do
+      wait_reach "$j"; m=$RLO
+      for v in "${!RV[@]}"; do ((v > m)) && m=$v; done
+      far[j]=$m
+    done
+    for ((i = 1; i < N; i++)); do
+      for ((j = 0; j < i; j++)); do ((far[j] >= i)) && SKIPW[i]+=" $j"; done
+    done
+  fi
   return 0
 }
 # wait_reach 行 — その行から待ちを辿って届く行（RV・親は RP）。塊は上の全部へ届く（RLO 以下は全部・RLOB がその塊）。
@@ -2931,7 +3015,14 @@ ready_line() {
   # --again では、外へ効きうる上の行が全部終わってから起こす（走り直したかを見て、使い回すかを決めるため）
   # 0.18.0: @after(...) の行は、書いた行だけを待てば --again の使い回しを決められる
   ((${AFTSET[i]-0})) && return 0
-  ((AGW[i] && TLOW < i)) && return 1
+  if ((AGW[i] && TLOW < i)); then
+    # 0.24.3: この行を前へ跳ぶ待ちで待つ上の行（SKIPW・wait_check が決める）は待たない。待てば輪になる（issue #5）
+    [[ -n ${SKIPW[i]-} ]] || return 1
+    for ((d = TLOW; d < i; d++)); do
+      ((TRIG[d] && !DONE[d])) || continue
+      [[ " ${SKIPW[i]} " == *" $d "* ]] || return 1
+    done
+  fi
   return 0
 }
 do_run() {
@@ -2988,7 +3079,12 @@ do_run() {
     while ((low < N && STARTED[low])); do ((low++)); done
     if ((running == 0)); then
       # 起こせる行が無いのに残りがある（起きないはず）。残りを ok と言わない
-      for ((i = 0; i < N; i++)); do ((DONE[i])) || { line_lost "$i"; DONE[i]=1; ((fin++)); }; done
+      # 0.24.3: 始まらなかった行は「始まらなかった」と言う（結果を残さずに終わった行と分ける・issue #5）
+      for ((i = 0; i < N; i++)); do
+        ((DONE[i])) && continue
+        if ((STARTED[i])); then line_lost "$i"; else line_lost "$i" rt_wait_stuck; fi
+        DONE[i]=1; ((fin++))
+      done
     else
       got=0
       while :; do
@@ -3356,6 +3452,8 @@ main() {
     '') if [[ -t 0 ]]; then show_help; exit 2; fi ;;   # 引数なし・標準入力が端末でなければ、bash と同じく標準入力を読む
   esac
   ((BASH_VERSINFO[0] >= 5)) || fail2_msg 0 rt_bash_version "$BASH_VERSION"
+  # 0.24.3: 結果を確かめるのに使う道具が無ければ、記術を読む前（-c の口も）に止める（issue #4）
+  need_tools grep cmp
   # 引数は左から読む。-c か -s（と、その印）が出たら一行の口。印でない最初の引数が記術で、その後ろは記術の引数（bash と同じ）。
   # 引数を配列へ写さない（Git Bash の local a=("$@") は、要素の中の CR を黙って落とす。台帳 #15）
   local n=1 script='' have=0

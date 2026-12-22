@@ -246,6 +246,19 @@ declare -A WHY=(
   [underscore_user_lost]='呼んだ人の BASH_ENV の最後の命令が残した $_ を拾わない'
   [underscore_trap_dropped]='呼んだ人の BASH_ENV が置いた RETURN の罠まで外す'
   [empty_pattern_ok]='@expect("")・@reject("") を通す（何も確かめない柵の形だけが残る）'
+  [i243_write_judge]='--again で書き直さない write に @expect・@reject を通さない（issue #2 の前へ戻す）'
+  [i243_epipe_any]='標準エラーに Broken pipe の字があれば、| の左のどの終了も免じる（issue #3 の前へ戻す）'
+  [i243_epipe_rust]='Rust の書き手が閉じられて終わる 101 を、Broken pipe の終わり方に数えない'
+  [i243_judge_expect]='@expect の grep が終了 2 以上でも ok にする（issue #4 の前へ戻す）'
+  [i243_judge_reject]='@reject の grep が終了 2 以上でも ok にする（issue #4 の前へ戻す）'
+  [i243_same_file_rc]='cmp が比べられなかった時を「違う」と読み、外へ効く行を --again で二度走らせる（issue #4 の前へ戻す）'
+  [i243_uncompared_rerun]='比べられなかった行を、読むだけの行でなくても走らせ直す'
+  [i243_no_need_tools]='grep・cmp が無くても止めずに走らせる（issue #4 の前へ戻す。PATH から一つだけ外す柵は Windows では組めないので緑が正しい）'
+  [i243_fail2_extra]='止まった時の JSON に欠けた道具の名前を載せない（Windows では緑が正しい）'
+  [i243_skipw_off]='--again で、組の確定を待つ上の行も待つ（待ちが輪になる。issue #5 の前へ戻す）'
+  [i243_skipw_upstream]='--again で、まだ終わっていない上の行（この行を待つ行）を、走り直した行に数える'
+  [i243_anno_after]='単独の行の @after() を印と読まない（issue #6 の前へ戻す）'
+  [i243_anno_undo]='単独の行の @undo を印と読まない（issue #6 の前へ戻す）'
 )
 swap() { # swap ファイル 元の字 新しい字 — 正規表現を使わずに、最初の一か所を置き換える。当たらなければ 1
   local s; s=$(cat "$1"; printf x); s=${s%x}
@@ -271,7 +284,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     fix_reports_no_rule) swap "$f" 'FIX_EDITS+=${FIX_EDITS:+,}' 'local ignored; ignored=' ;;
     wsl_argv) swap "$f" 'runner=(wsl.exe ${SVAR_WSL_DISTRO:+-d "$SVAR_WSL_DISTRO"} -e bash "$lp" "${SARGS[@]}"); shown=$lp' 'runner=(wsl.exe -- bash -c "$arg"); shown=$lp' ;;
     sh_argv) sed -i 's|local runner=(bash "$P.cmd") shown=$P.cmd|local runner=(bash -c "$arg") shown=$P.cmd|' "$f" ;;
-    no_expect) sed -i 's|if \[\[ -n ${EXPR\[i\]} \]\] \&\& ! grep|if false \&\& ! grep|' "$f" ;;
+    no_expect) swap "$f" '  if [[ -n ${EXPR[i]} ]]; then' '  if false; then' ;;
     no_verify) sed -i 's|if \[\[ $(<"$P.v.code") == 0 \]\]; then|if true; then|' "$f" ;;
     no_guard) sed -i 's|if ((COND\[i\])) \&\& \[\[|if false \&\& [[|' "$f" ;;
     space_class) sed -i "s|^SP=\$' \\\\t'|SP='[:space:]'|" "$f" ;;
@@ -299,7 +312,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     anno_nonstmt) swap "$f" 'is_stmt "$LINE" || fail2_msg "$ANNO_LNO"' 'true || fail2_msg "$ANNO_LNO"' ;;
     anno_eof) swap "$f" '[[ -z $ANNO ]] || fail2_msg' 'true || fail2_msg' ;;
     anno_known_only) swap "$f" '|^@[a-z_]+\\([^)]"' '"' ;;
-    anno_any_at) swap "$f" 'RE_ANNO_ONLY="^@(idem|pure|strict|in|serve|timeout|expect|reject|verify|hold|tx)(' 'RE_ANNO_ONLY="^@([a-z_]+)(' ;;
+    anno_any_at) swap "$f" 'RE_ANNO_ONLY="^@(idem|pure|strict|in|serve|timeout|expect|reject|verify|hold|tx|after|undo)(' 'RE_ANNO_ONLY="^@([a-z_]+)(' ;;
     hold_ignored) swap "$f" '      if ! hold_free "$i"; then' '      if false; then' ;;
     hold_take_none) swap "$f" '      hold_take "$i"' '      :' ;;
     hold_alone_ignored) swap "$f" '((running == 0)) || return 1' ':' ;;
@@ -352,7 +365,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     pure_rel) swap "$f" '&& PURE_ORIG=$PWD/$PURE_ORIG' '&& :' ;;
     wpath_c) swap "$f" 'wpath() { LC_ALL=C.UTF-8 cygpath' 'wpath() { cygpath' ;;
     path_raw) swap "$f" '      *) _pf=$(wpath "$2") ;;' '      *) : ;;' ;;
-    again_all) swap "$f" '  same_work "$i" || return 0' '  return 0' ;;
+    again_all) swap "$f" '  same_work "$i"; sw=$?' '  return 0' ;;
     again_resend) swap "$f" 'elif ((IDEM[i])); then' 'elif true; then' ;;
     again_chunk) swap "$f" 'for ((k = 0; k < i; k++)); do [[ -f $W/$k.reused ]] || return 1; done' ':' ;;
     again_write) swap "$f" '[[ -n ${a%% *} && ${a%% *} == "${b%% *}" ]] || return 0' ':' ;;
@@ -399,7 +412,7 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     literal_off) swap "$f" '  literal_refs "$i" "$body" "$l0"' '  :' ;;
     literal_any_name) swap "$f" '[[ $nm != _ && -n ${IDX[$nm]+x} ]] && LIT' '[[ $nm != _ ]] && LIT' ;;
     again_upstream) swap "$f" '    if upstream_ran "$i"; then sn=' '    if false; then sn=' ;;
-    again_upstream_wait) swap "$f" '  ((AGW[i] && TLOW < i)) && return 1' '  :' ;;
+    again_upstream_wait) swap "$f" '  if ((AGW[i] && TLOW < i)); then' '  if false; then' ;;
     again_upstream_skip) swap "$f" '[[ -f $W/$k.reused || $(<"$W/$k.state") == skipped ]] && continue' '[[ -f $W/$k.reused ]] && continue' ;;
     again_stale_rc) swap "$f" 'unknown) ((cun++, unk += 1)); if [[ -f $W/$i.stale ]]; then msg' 'unknown) ((cun++)); [[ -f $W/$i.stale ]] || ((unk += 1)); if [[ -f $W/$i.stale ]]; then msg' ;;
     reply_noisy) swap "$f" '          elif noisy_ok "$i"; then' '          elif false; then' ;;
@@ -497,13 +510,26 @@ mut() { # mut 名 — 壊した写しを $M/名 に作る
     underscore_user_lost) swap "$f" "trap '\\''__svar_u=\$_'\\'' RETURN; " ': ; ' ;;
     underscore_trap_dropped) swap "$f" '&& trap - RETURN; fi' '; trap - RETURN; fi' ;;
     empty_pattern_ok) swap "$f" '[[ -n $2 ]] || fail2_msg "$LNO" parse_empty_pattern "$1"' ':' ;;
+    i243_write_judge) swap "$f" $'    judge_output "$i" "$W/$i"\n    if [[ $JST != ok ]]; then AST=$JST AREASON=$JREASON; return 0; fi\n' '' ;;
+    i243_epipe_any) swap "$f" '((bp)) && [[ $s == 1 || $s == 101 || $s == 120 ]] && continue' '((bp)) && continue' ;;
+    i243_epipe_rust) swap "$f" '$s == 1 || $s == 101 ||' '$s == 1 ||' ;;
+    i243_judge_expect) swap "$f" 'elif ((rc > 1)); then msg rt_judge_unchecked @expect "$rc"; JST=unknown JREASON=$MSG; fi' 'elif ((rc > 1)); then :; fi' ;;
+    i243_judge_reject) swap "$f" 'elif ((rc > 1)); then msg rt_judge_unchecked @reject "$rc"; JST=unknown JREASON=$MSG; fi' 'elif ((rc > 1)); then :; fi' ;;
+    i243_same_file_rc) swap "$f" 'case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac' 'case $? in 0) return 0 ;; *) return 1 ;; esac' ;;
+    i243_uncompared_rerun) swap "$f" '  ((sw == 1)) && return 0' '  ((sw)) && return 0' ;;
+    i243_no_need_tools) swap "$f" $'  need_tools grep cmp\n' '' ;;
+    i243_fail2_extra) swap "$f" ' "${FAIL2_EXTRA:+,$FAIL2_EXTRA}"' ' ""' ;;
+    i243_skipw_off) swap "$f" '((far[j] >= i)) && SKIPW[i]+=" $j"' ':' ;;
+    i243_skipw_upstream) swap "$f" $'    [[ " ${SKIPW[$1]-} " == *" $k "* ]] && continue\n' '' ;;
+    i243_anno_after) swap "$f" '|tx|after|undo)(' '|tx|undo)(' ;;
+    i243_anno_undo) swap "$f" '|tx|after|undo)(' '|tx|after)(' ;;
     *) echo "知らない壊し方: $1"; return 1 ;;
   esac || { echo "壊せなかった（置き換えが当たらない）: $1"; return 1; }
   cmp -s "$HERE/bin/svar" "$f" && { echo "壊せなかった（置き換えが当たらない）: $1"; return 1; }
   bash -n "$f" || { echo "壊した写しが構文で落ちる（試しにならない）: $1"; return 1; }
   return 0
 }
-ALL='term_leaves_lines fix_default_off fix_default_on fix_ignore_env fix_auto_plan fix_auto_clean fix_ignore_noauto fix_runs_preview fix_auto_guard fix_reports_no_rule read_unbounded one_shot_original pure_reuse timeout_no_kill notice_loud no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag hello_up_no_check hello_up_retro hello_up_twice hello_up_child_ok hello_up_heredoc actor_late_ok sub_human_alone sub_human_all_lines hello_up_rename hello_up_no_record anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost tx_expect_skip tx_commit_unheld resv_ignored piped_as_done pipe_left_off pipe_left_sigpipe pipe_left_env_leak pipe_left_user_env pipe_left_shape_newline pipe_left_observed_any after_ignored after_stale_all undo_as_rescue undo_any_line tx_up_commit tx_up_drop said_off native_noconv lang_flag_ignored hold_name_unset hold_alone_overtaken hold_alone_need_none wait_cycle_off block_graph_last block_plan_none barrier_plan_hidden child_hold_unlifted esc_reject_unknown esc_drop_backslash esc_form_feed esc_slash esc_u_strict esc_no_newline nul_ignored read_pipe_twice fix_pipe_off pipe_known_auto_only pipe_known_shadow pipe_trap_names fix_pipe_answers fix_pipe_partial fix_pipe_closes fix_pipe_guess fix_pipe_dyn fix_pipe_bp fix_pipe_ok_note law_rescue_chain law_rescue_order law_rescue_inside law_inside_unknown law_inside_unknown_deep law_spaced_op law_pipe_quote law_pipe_heredoc law_pipe_compound pl_argv pl_suffix_lost pl_alias_lost pl_override_ignored pl_first_args pl_pwsh_no_bom pl_php_no_tag pl_cmd_no_wrap pl_missing_ok pl_comment_sign pl_strict_any empty_option_ok empty_c_option_ok missing_value_loops empty_pattern_ok bom_kept bom_pure_orig underscore_lost underscore_user_lost underscore_trap_dropped'
+ALL='term_leaves_lines fix_default_off fix_default_on fix_ignore_env fix_auto_plan fix_auto_clean fix_ignore_noauto fix_runs_preview fix_auto_guard fix_reports_no_rule read_unbounded one_shot_original pure_reuse timeout_no_kill notice_loud no_parallel wsl_argv sh_argv no_expect no_verify no_guard space_class timeout_ok no_len no_split no_edge no_sha no_argv_sha no_stray no_native no_hop block_interp block_trim no_pipe no_strict no_reason no_empty no_pure no_open no_cont no_barrier no_pad no_args actor_any no_in write_corrupt write_blind path_raw again_all again_resend again_chunk again_write each_noenv each_zero_ok each_nocap no_crlf cr_all clip_head clip_units utf8_raw serve_nostop serve_blind again_tpl arr_copy no_link wpath_c missing_translation_fallback serve_norecheck serve_probe_late serve_orphan serve_noguard serve_nokill serve_died_ok pure_copy pure_rel wave_wall no_deps chunk_early after_chunk_early brief_all brief_hide_out brief_hide_failed brief_order_counts brief_state_counts brief_emit_early brief_keep_allow brief_full_not_ok brief_no_actor brief_items_full brief_wrote_full brief_cwd_always brief_no_work brief_no_full literal_off literal_any_name again_upstream again_upstream_wait again_upstream_skip again_stale_rc reply_noisy serve_probe_silent again_upstream_write reply_stale_cause expand_no_ns expand_no_voices expand_no_merge expand_no_check expand_check_lang expand_no_records expand_trust_exit expand_unknown_ok expand_empty_ok expand_no_depth expand_no_max expand_retry_fresh expand_resume_fresh expand_no_stale expand_child_stale_off expand_timeout_err expand_as_bash expand_no_reply_out locale_lost hello_no_tty hello_no_sudo hello_child_ok hello_reason_always hello_again_always hello_plan_flag hello_up_no_check hello_up_retro hello_up_twice hello_up_child_ok hello_up_heredoc actor_late_ok sub_human_alone sub_human_all_lines hello_up_rename hello_up_no_record anno_drop anno_nonstmt anno_eof anno_known_only anno_line_stmt anno_any_at hold_ignored hold_take_none hold_alone_ignored hold_alone_late rescue_unknown_ok rescue_counts_failed rescue_always rescue_reads_out tx_no_stage tx_commit_on_fail tx_no_wait tx_emit_early tx_rollback_keep_out tx_serve_ok staged_any graph_no_op expand_rescued_lost tx_expect_skip tx_commit_unheld resv_ignored piped_as_done pipe_left_off pipe_left_sigpipe pipe_left_env_leak pipe_left_user_env pipe_left_shape_newline pipe_left_observed_any after_ignored after_stale_all undo_as_rescue undo_any_line tx_up_commit tx_up_drop said_off native_noconv lang_flag_ignored hold_name_unset hold_alone_overtaken hold_alone_need_none wait_cycle_off block_graph_last block_plan_none barrier_plan_hidden child_hold_unlifted esc_reject_unknown esc_drop_backslash esc_form_feed esc_slash esc_u_strict esc_no_newline nul_ignored read_pipe_twice fix_pipe_off pipe_known_auto_only pipe_known_shadow pipe_trap_names fix_pipe_answers fix_pipe_partial fix_pipe_closes fix_pipe_guess fix_pipe_dyn fix_pipe_bp fix_pipe_ok_note law_rescue_chain law_rescue_order law_rescue_inside law_inside_unknown law_inside_unknown_deep law_spaced_op law_pipe_quote law_pipe_heredoc law_pipe_compound pl_argv pl_suffix_lost pl_alias_lost pl_override_ignored pl_first_args pl_pwsh_no_bom pl_php_no_tag pl_cmd_no_wrap pl_missing_ok pl_comment_sign pl_strict_any empty_option_ok empty_c_option_ok missing_value_loops empty_pattern_ok bom_kept bom_pure_orig underscore_lost underscore_user_lost underscore_trap_dropped i243_write_judge i243_epipe_any i243_epipe_rust i243_judge_expect i243_judge_reject i243_same_file_rc i243_uncompared_rerun i243_no_need_tools i243_fail2_extra i243_skipw_off i243_skipw_upstream i243_anno_after i243_anno_undo'
 # Every documented mutation must participate in a full run.
 for k in "${!WHY[@]}"; do
   [[ " $ALL " == *" $k "* ]] || { printf 'Mutation missing from ALL: %s\n' "$k" >&2; exit 1; }
@@ -516,6 +542,8 @@ green_here() {
   if ((EUID != 0)); then case $1 in sub_human_all_lines|hello_up_rename|hello_up_no_record) return 0 ;; esac; fi
   case "${OSTYPE:-}:$1" in
     msys*:no_link|cygwin*:no_link|msys*:hello_no_sudo|cygwin*:hello_no_sudo) return 0 ;;
+    # 0.24.3: PATH から道具を一つだけ外す柵は Windows では組めない（msys の DLL ごと写さないと bash が起きない）
+    msys*:i243_no_need_tools|cygwin*:i243_no_need_tools|msys*:i243_fail2_extra|cygwin*:i243_fail2_extra) return 0 ;;
     # notice_loud: WSL の timeout は KILL で自分ごと落ちないので、知らせはもともと出ない（緑が正しい）
     linux*:wsl_argv|linux*:notice_loud|linux*:native_noconv|linux*:space_class|linux*:no_edge|linux*:no_native|linux*:no_hop|linux*:path_raw|linux*:clip_units|linux*:arr_copy|linux*:wpath_c|linux*:pl_cmd_no_wrap) return 0 ;;
   esac
@@ -586,6 +614,7 @@ focus_section() {
     piped_as_done|pipe_left_shape_newline|pipe_left_observed_any) unit=compose; tag=reply_piped_named ;;
     pipe_left_*) unit=compose; tag=pipe_left_unknown ;;
     missing_translation_fallback) tag=lang_no_fallback ;;
+    i243_*) tag=i243_write_check_first ;;
     *) return 1 ;;
   esac
 }

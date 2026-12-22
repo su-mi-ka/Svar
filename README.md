@@ -21,7 +21,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.24.2 (`bin/svar`).
+This document specifies Svar 0.24.3 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
@@ -50,7 +50,7 @@ The left of the last `|` (`pipe_known`; under Auto in 0.22.0, in every run since
 | `grep`, `rg`, `diff`, `cmp`, `test`, `expr`, `which`, `pgrep`, `git grep`, `git diff` and similar | Exit 1 answers "nothing found" or "different": `ok`, with the reason in `note`. Exit 2 or more is `err` |
 | `ls`, `find`, `du`, `stat` and similar | They may print what they could read and still exit nonzero: `unknown`, as before |
 | A later command may stop reading early (`head`, `grep -q`, ...) | The left may have been cut off: `unknown` |
-| Standard error contains `Broken pipe` | The reader closed first (Python and Node report it instead of dying by SIGPIPE): not counted as a step that did not pass |
+| Standard error contains `Broken pipe` | The reader closed first (Python and Node report it instead of dying by SIGPIPE): a left command that ended with 1, 101 (Rust) or 120 (Python failing to flush at exit) is not counted as a step that did not pass. Any other exit code is still read (0.24.3) |
 | Any other command (`python`, `node`, `pytest`, `sh`, ...) | Nonzero (141, SIGPIPE, aside) is `err` |
 | The name cannot be read (a name decided at run time such as `$x`, more than one pipeline in the text) | No guessing: `unknown`, as before |
 | The name was a function or an alias when the line ended | Its exit status is not the command's: `unknown` |
@@ -144,7 +144,9 @@ bin/svar --version
 ```
 
 If `bin/svar` has no execute bit, call it as `bash bin/svar ...`. It needs bash 5 or later and coreutils
-(`mktemp`, `sha256sum`, `timeout`, `sed`, `grep`, `cmp`). `iconv` is used when present.
+(`mktemp`, `sha256sum`, `timeout`, `sed`, `grep`, `cmp`). `iconv` is used when present. Svar checks for `grep` and `cmp`
+before it reads a script: `@expect`, `@reject` and `--again` compare with them, and read their exit 1 as "no match" and
+"different". When one is missing, nothing runs: Svar exits 2 and names it in the JSON (`"missing":["grep"]`, 0.24.3).
 
 `examples/superset.svar` (the fence `example_superset` runs this file as it is):
 
@@ -381,8 +383,8 @@ replaced when the line runs.
 | `@pure("reason")` | This call does not reach outside. The reason is required. Not allowed on `write` |
 | `@strict` | `sh` and `wsl` only: `set -euo pipefail` in front, so a command that does not pass, in the middle or inside a pipeline, stops the line |
 | `@timeout(seconds)` | When it expires the line is `unknown`: it may or may not have run to the end |
-| `@expect("regex")` | Exit 0 is not enough: standard output must match, or the line is `err` |
-| `@reject("regex")` | Exit 0 is not enough: if standard output or standard error matches, the line is `err` |
+| `@expect("regex")` | Exit 0 is not enough: standard output must match, or the line is `err`. If grep could not check (exit 2 or more), the line is `unknown`, not `ok` (0.24.3) |
+| `@reject("regex")` | Exit 0 is not enough: if standard output or standard error matches, the line is `err`. If grep could not check (exit 2 or more), the line is `unknown`, not `ok` (0.24.3) |
 | `@verify(call)` | After `ok`, read back. If the read-back does not exit 0 the line is `unknown`. `say`, `write` and `svar` cannot be the read-back, and it cannot be empty |
 | `@in("dir")` | Run this line in that directory (relative to `--in`). If it does not exist, the line is `err` with code 126 |
 | `@serve(call)` | Keep the process alive for later lines and stop it at the end (4.6) |
@@ -397,7 +399,8 @@ A permission without a reason is refused: `@idem` and `@pure` switch a check off
 
 Marks may also stand on lines of their own, above the statement they belong to (0.13.0). Blank lines and comments
 may come between; several mark lines add up. A mark line with no statement after it (a bash line, or the end of the
-script) is refused before anything runs (exit 2), so a mark is never handed to bash as a command.
+script) is refused before anything runs (exit 2), so a mark is never handed to bash as a command. This holds for
+`@after(...)`, `@after()` and `@undo` too (0.24.3; on a line of their own they used to become Bash lines).
 
 ```
 @idem("appending the same line twice does no harm")
@@ -497,9 +500,11 @@ Every run leaves its work directory (`summary.work`). `svar --again WORK script`
 | `ok` or `unknown`, same work, but a line above that may have side effects ran in this run | Read-only lines (`@pure`, `read`, `say`) and `@idem` lines run again, after those lines above have finished. Other lines are not run twice: the earlier result is kept as `unknown`, with `stale_after` naming the line that ran |
 | `unknown` (sent, not confirmed) | If its `@verify` passes now, `ok` without re-sending. If not: re-sent with `@idem`, otherwise it stays `unknown` |
 | `err`, `skipped`, or the text or anything it reads has changed | Runs normally |
+| the earlier run cannot be compared (`cmp` did not finish) | Read-only lines and `@idem` lines run again; other lines are not run twice: the earlier result is kept as `unknown` (0.24.3) |
+| a line above waits, through a group (`@tx`), for this line or a later one | That line is not waited for before deciding; it also ran after this line the first time. Waiting for it would never end (0.24.3) |
 | a directly executed plain Bash file | Always executed again, since it may inspect its own path and full bytes |
 | a bash chunk | Runs again when any line before it ran again; so does everything after that chunk |
-| `write` | Not written again when the target already holds the same bytes. Such a write does not count as having run for the lines below it |
+| `write` | Not written again when the target already holds the same bytes. Such a write does not count as having run for the lines below it. Its `@expect` and `@reject` are checked again on the kept output: a write that did not pass still does not pass (0.24.3) |
 | `@serve` | Started every time |
 | `svar` | Runs every time; the child gets the earlier expansion with `--again` and decides line by line. If a line above that may have side effects ran again, the child keeps its earlier results as `unknown` (`stale_after` names that line) |
 
@@ -920,6 +925,8 @@ bash tests/mutate.sh      # break bin/svar one place at a time; every break has 
 
 Earlier releases' commands, counts and platform-specific skips are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 
+Svar 0.24.3 passed 476 main-suite checks on Windows Git Bash (5 skipped) and 415 on WSL (0 skipped); the other suites passed as listed in `docs/VALIDATION.md`. The new mutations of the fixes and the four earlier ones whose text moved were caught on both systems (15 on Windows, where two are skipped as surviving there, and 17 on WSL). The whole inventory was run again on WSL (234 red, 15 skipped, 0 green); it was not run again on Windows.
+
 Svar 0.24.2 passed 447 main-suite checks on Windows Git Bash (3 skipped) and 384 on WSL (0 skipped); the other suites passed as listed in `docs/VALIDATION.md`. The five new mutations of the fixes were caught on both systems. The whole inventory was run again on WSL (220 red, 15 skipped, 0 green; `pipe_left_user_env`, which no longer applied after the fix, was updated and is red on both systems); it was not run again on Windows.
 
 Svar 0.24.1 passed 439 main-suite checks on Windows Git Bash (3 skipped) and 376 on WSL (0 skipped); the other suites passed as listed in `docs/VALIDATION.md`. The four new mutations of the fix were caught on both systems; the whole inventory was not run again for this release.
@@ -993,6 +1000,7 @@ The laws are finite examples run on the real interpreter, not a proof over all p
 | 0.24.0 | Three things, from the author's instruction to review Svar's own run logs from the views of category theory, semantics, monads and computational effects, partial orders and lattices, trace theory, algebraic effects and handlers, graph theory and program semantics, to support many programming languages, and to fix any defect of the language that is plain arithmetic. (1) The views became laws with a fence (`tests/laws.sh`), and five defects of arithmetic were fixed: the exit code depended on the written order of a rescue and an `@undo`; a rescue of a rescue did not reach the first receiver; a recovered expansion still exited 1; a spaced `?.` or `.` could not be read; a `|` inside quotes stopped the reading of the last pipeline. (2) A language table: `ruby`, `perl`, `php`, `lua`, `pwsh`, `cmd`, `go`, `java`, `c`, `cpp`, `rust` and others, 37 in all, run under the rules of `sh`, `py` and `node` (3.2, `svar --langs`). (3) The classification of timeouts found and fixed by another agent (GPT) was taken in: a timed command that exits by itself with 124 or 137 is `err`, not `unknown`. Merged with 0.23.0, whose exit record is followed by function and alias lines, the reading of 137 was off; it now reads the first line only. On an `@undo` inside a recovered expansion that agent's proposal (an outer fallback does not resolve a name inside: exit 1) and the handler reading (what did not pass inside a wrapped computation is handled by the outer handler: exit 0, the rollback still reported) differed; the handler reading was taken. |
 | 0.24.1 | An issue from outside (#1): `--again ""` silently started a fresh run, so a resume path taken from an empty shell variable repeated side effects. An option given an empty value is now refused before anything runs (exit 2): `--again`, `--in` and `--as`, and in the one-line form `--expect`, `--reject`, `--timeout`, `--len`, `--sha256` and `--in`, where an empty value had silently removed a fence. A value-taking option of the one-line form given no value at all is refused too (it used to spin on `shift 2`; `--sha256` ended with an unbound variable). An empty `@expect("")` or `@reject("")` is refused when the script is read: it matched everything and checked nothing. `SVAR_AS` and `SVAR_IN` set to an empty string still mean "not set". New fences: the section `empty_values_first` of `tests/test.sh`; new mutations: `empty_option_ok`, `empty_c_option_ok`, `missing_value_loops`, `empty_pattern_ok`. |
 | 0.24.2 | Two fixes. (1) One leading UTF-8 byte order mark is skipped when a script is read, from a file or from standard input (`svar -`). Windows PowerShell 5.1 and some editors write it; it hid the actor line, and the run stopped with exit 2 (`Missing actor`; `docs/HOLES.md` #20). When a mark is removed, a plain Bash file runs from the copy instead of its own path, because Bash would read the mark as part of the first command name. Only the first mark is skipped. (2) On an `sh` line, `$_` at the start of the script is again the value Bash starts with; it was `EXIT`, the last argument of the trap that 0.16.0 sets through `BASH_ENV`. With a caller's `BASH_ENV`, `$_` is what its last command left, as in plain Bash (it was the path of that file). New fences: the sections `bom_first` and `underscore_start` of `tests/test.sh`; new mutations: `bom_kept`, `bom_pure_orig`, `underscore_lost`, `underscore_user_lost`. |
+| 0.24.3 | Five fixes, from issues #2 to #6. (1) `--again` checks a kept `write` again against its `@expect` and `@reject`; a write that did not pass no longer becomes `ok`. (2) `Broken pipe` on standard error excuses only the exit codes a writer ends with when its reader closes (1, 101, 120); an unrelated message no longer makes exit 7 on the left `ok`. (3) `grep` and `cmp` are checked before a script is read (exit 2, `"missing"` in the JSON). While running, grep's exit 2 or more makes the line `unknown`, and a comparison that `cmp` could not finish keeps the earlier result as `unknown` instead of acting twice. (4) Under `--again`, a line no longer waits for a line above that waits for it through a group (`@tx`); the two used to wait for each other and ended as `err` without starting. A line that never started is now reported as such. (5) `@undo` and `@after()` on a line of their own attach to the next statement. New fences: the section `i243_*` of `tests/test.sh`; 13 new mutations. |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## License
