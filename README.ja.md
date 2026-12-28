@@ -4,6 +4,8 @@ Windowsではクローン先で一度 `.\windows\build.ps1` を実行すると�
 
 Seraph's Voice, Again, Reply。
 
+この名前は、作者が書いている小説に出てくる架空の言語から生まれました。
+
 Svar は、Bashの命令・Linuxコマンド・PythonやNodeのコードを一枚に書き、依存する行は待たせ、独立する行は並べて実行するシェル言語です。実行の状態と、何を完了と言えるかをJSON Linesで返します。
 
 ## 三十秒の例

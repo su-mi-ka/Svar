@@ -2,6 +2,8 @@
 
 **Seraph's Voice, Again, Reply.**
 
+The name was born from a made-up language in a novel the author is writing.
+
 Svar is a shell language for AI agents. It extends Bash with named steps, dependencies and observed outcomes. Plain Bash files can run through it;
 section 2 defines the compatibility limits. One Bash 5 file runs it on Linux and Windows (Git Bash) alike. No Python, no Node, no daemon.
 
