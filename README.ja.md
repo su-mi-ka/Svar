@@ -6,6 +6,47 @@ Seraph's Voice, Again, Reply。
 
 Svar は、Bashの命令・Linuxコマンド・PythonやNodeのコードを一枚に書き、依存する行は待たせ、独立する行は並べて実行するシェル言語です。実行の状態と、何を完了と言えるかをJSON Linesで返します。
 
+## 三十秒の例
+
+通らない検査を `tail` につないだ形です。
+
+```bash
+cat > check.sh <<'E'
+echo "12 tests, 1 failed"
+exit 1
+E
+bash check.sh | tail -n 1; echo "exit: $?"
+```
+
+```text
+12 tests, 1 failed
+exit: 0
+```
+
+Bash が返すのは `tail` の終了コードなので、`0` を読んだ AI はそのまま出荷へ進みます。同じ行を Svar で書くと、こうなります。
+
+```bash
+cat > first.svar <<'E'
+As Agent, plz.
+test = sh("bash check.sh | tail -n 1")
+lint = sh("echo lint clean")
+ship = test?.sh("echo shipped > release.txt")
+E
+bash /path/to/Svar/bin/svar --brief --lang en first.svar; echo "exit: $?"
+```
+
+```text
+{"line":2,"name":"test","state":"err","code":0,"out":"12 tests, 1 failed","err":"","attempts":1,"note":"On the left of the last |, bash (exit 1) did not pass"}
+{"name":"lint","state":"ok","out":"lint clean"}
+{"line":4,"name":"ship","state":"skipped","code":null,"out":"","err":"","attempts":0,"note":"receiver \"test\" was not ok (?.)"}
+{"reply":{"text":"Completed: lint\nDid not pass: test\nSkipped: ship"},"summary":{"state":"err","actor":"Agent","work":"/tmp/svar.X5DaWw","said":{"done":["lint"],"failed":["test"],"skipped":["ship"]}}}
+exit: 1
+```
+
+`test` が `err` なので `ship` は起きず、`release.txt` もできません。`lint` は `test` を読まないので、一緒に走っています。最後の一行は、AI がそのまま言える返事です。`--lang ja` で日本語になります。
+
+## 動かすのに要る物と資料
+
 解釈器は `bin/svar` 一本。Bash 5以上とcoreutilsで動き、解釈器自体はPython・Nodeに依存しません。PythonやNodeの行を実行するときだけ、その実行環境が必要です。対話型の端末やBashそのものの完全な置き換えではありません。
 
 - 英語の仕様: [README.md](README.md)

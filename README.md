@@ -5,6 +5,47 @@
 Svar is a shell language for AI agents. It extends Bash with named steps, dependencies and observed outcomes. Plain Bash files can run through it;
 section 2 defines the compatibility limits. One Bash 5 file runs it on Linux and Windows (Git Bash) alike. No Python, no Node, no daemon.
 
+## Thirty seconds
+
+A check that does not pass, piped into `tail`:
+
+```bash
+cat > check.sh <<'E'
+echo "12 tests, 1 failed"
+exit 1
+E
+bash check.sh | tail -n 1; echo "exit: $?"
+```
+
+```text
+12 tests, 1 failed
+exit: 0
+```
+
+Bash reports `tail`'s exit code, so an agent reading `0` goes on to ship. The same line in Svar:
+
+```bash
+cat > first.svar <<'E'
+As Agent, plz.
+test = sh("bash check.sh | tail -n 1")
+lint = sh("echo lint clean")
+ship = test?.sh("echo shipped > release.txt")
+E
+bash /path/to/Svar/bin/svar --brief --lang en first.svar; echo "exit: $?"
+```
+
+```text
+{"line":2,"name":"test","state":"err","code":0,"out":"12 tests, 1 failed","err":"","attempts":1,"note":"On the left of the last |, bash (exit 1) did not pass"}
+{"name":"lint","state":"ok","out":"lint clean"}
+{"line":4,"name":"ship","state":"skipped","code":null,"out":"","err":"","attempts":0,"note":"receiver \"test\" was not ok (?.)"}
+{"reply":{"text":"Completed: lint\nDid not pass: test\nSkipped: ship"},"summary":{"state":"err","actor":"Agent","work":"/tmp/svar.X5DaWw","said":{"done":["lint"],"failed":["test"],"skipped":["ship"]}}}
+exit: 1
+```
+
+`test` is `err`, so `ship` never started and `release.txt` does not exist. `lint` does not read `test`, so it ran alongside. The last record is the reply an agent can repeat as it is.
+
+## What it moves into the language
+
 An agent types shell faster than it can check what it typed. Svar moves the checks out of the agent's attention and
 into the language:
 
