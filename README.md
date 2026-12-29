@@ -2,8 +2,6 @@
 
 **Seraph's Voice, Again, Reply.**
 
-The name was born from a made-up language in a novel the author is writing.
-
 Svar is a shell language for AI agents. It extends Bash with named steps, dependencies and observed outcomes. Plain Bash files can run through it;
 section 2 defines the compatibility limits. One Bash 5 file runs it on Linux and Windows (Git Bash) alike. No Python, no Node, no daemon.
 
@@ -1045,6 +1043,10 @@ The laws are finite examples run on the real interpreter, not a proof over all p
 | 0.24.2 | Two fixes. (1) One leading UTF-8 byte order mark is skipped when a script is read, from a file or from standard input (`svar -`). Windows PowerShell 5.1 and some editors write it; it hid the actor line, and the run stopped with exit 2 (`Missing actor`; `docs/HOLES.md` #20). When a mark is removed, a plain Bash file runs from the copy instead of its own path, because Bash would read the mark as part of the first command name. Only the first mark is skipped. (2) On an `sh` line, `$_` at the start of the script is again the value Bash starts with; it was `EXIT`, the last argument of the trap that 0.16.0 sets through `BASH_ENV`. With a caller's `BASH_ENV`, `$_` is what its last command left, as in plain Bash (it was the path of that file). New fences: the sections `bom_first` and `underscore_start` of `tests/test.sh`; new mutations: `bom_kept`, `bom_pure_orig`, `underscore_lost`, `underscore_user_lost`. |
 | 0.24.3 | Five fixes, from issues #2 to #6. (1) `--again` checks a kept `write` again against its `@expect` and `@reject`; a write that did not pass no longer becomes `ok`. (2) `Broken pipe` on standard error excuses only the exit codes a writer ends with when its reader closes (1, 101, 120); an unrelated message no longer makes exit 7 on the left `ok`. (3) `grep` and `cmp` are checked before a script is read (exit 2, `"missing"` in the JSON). While running, grep's exit 2 or more makes the line `unknown`, and a comparison that `cmp` could not finish keeps the earlier result as `unknown` instead of acting twice. (4) Under `--again`, a line no longer waits for a line above that waits for it through a group (`@tx`); the two used to wait for each other and ended as `err` without starting. A line that never started is now reported as such. (5) `@undo` and `@after()` on a line of their own attach to the next statement. New fences: the section `i243_*` of `tests/test.sh`; 13 new mutations. |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
+
+## The name
+
+The name was born from a made-up language in a novel the author is writing.
 
 ## License
 
