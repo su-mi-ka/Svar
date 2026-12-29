@@ -1,8 +1,13 @@
 # Svar
 
+**AI × HUMAN**  
+A shell language that accelerates the more you write it, for people and AI agents alike.  
+Lines that don't read each other run side by side; only the ones that didn't pass come back, by name.  
+Make friends with the angel.
+
 **Seraph's Voice, Again, Reply.**
 
-Svar is a shell language for AI agents. It extends Bash with named steps, dependencies and observed outcomes. Plain Bash files can run through it;
+Svar is a shell language for people and AI agents. It extends Bash with named steps, dependencies and observed outcomes. Plain Bash files can run through it;
 section 2 defines the compatibility limits. One Bash 5 file runs it on Linux and Windows (Git Bash) alike. No Python, no Node, no daemon.
 
 ## Thirty seconds
