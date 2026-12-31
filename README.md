@@ -67,7 +67,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.24.4 (`bin/svar`).
+This document specifies Svar 0.24.5 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
@@ -447,6 +447,9 @@ Marks may also stand on lines of their own, above the statement they belong to (
 may come between; several mark lines add up. A mark line with no statement after it (a bash line, or the end of the
 script) is refused before anything runs (exit 2), so a mark is never handed to bash as a command. This holds for
 `@after(...)`, `@after()` and `@undo` too (0.24.3; on a line of their own they used to become Bash lines).
+
+A mark may also stand right after `=`: `name = @strict sh(...)` means the same as `@strict name = sh(...)` (0.24.5). At the
+end of a statement it is refused before anything runs, and the message says where marks go.
 
 ```
 @idem("appending the same line twice does no harm")
@@ -971,6 +974,8 @@ bash tests/mutate.sh      # break bin/svar one place at a time; every break has 
 
 Earlier releases' commands, counts and platform-specific skips are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 
+Svar 0.24.5 passed 430 main-suite checks on WSL (0 skipped). On Windows Git Bash the 11 new checks passed; the rest of the main suite was not run there. The four new mutations, and four older ones whose text moved, are red on both systems.
+
 Svar 0.24.4 was checked where it changed: 419 main-suite checks on WSL (0 skipped), the four new checks on Windows Git Bash, and the two new mutations on both systems. What was not run is listed in `docs/VALIDATION.md`.
 
 Svar 0.24.3 passed 476 main-suite checks on Windows Git Bash (5 skipped) and 415 on WSL (0 skipped); the other suites passed as listed in `docs/VALIDATION.md`. The new mutations of the fixes and the four earlier ones whose text moved were caught on both systems (15 on Windows, where two are skipped as surviving there, and 17 on WSL). The whole inventory was run again on WSL (234 red, 15 skipped, 0 green); it was not run again on Windows.
@@ -1049,6 +1054,7 @@ The laws are finite examples run on the real interpreter, not a proof over all p
 | 0.24.1 | An issue from outside (#1): `--again ""` silently started a fresh run, so a resume path taken from an empty shell variable repeated side effects. An option given an empty value is now refused before anything runs (exit 2): `--again`, `--in` and `--as`, and in the one-line form `--expect`, `--reject`, `--timeout`, `--len`, `--sha256` and `--in`, where an empty value had silently removed a fence. A value-taking option of the one-line form given no value at all is refused too (it used to spin on `shift 2`; `--sha256` ended with an unbound variable). An empty `@expect("")` or `@reject("")` is refused when the script is read: it matched everything and checked nothing. `SVAR_AS` and `SVAR_IN` set to an empty string still mean "not set". New fences: the section `empty_values_first` of `tests/test.sh`; new mutations: `empty_option_ok`, `empty_c_option_ok`, `missing_value_loops`, `empty_pattern_ok`. |
 | 0.24.2 | Two fixes. (1) One leading UTF-8 byte order mark is skipped when a script is read, from a file or from standard input (`svar -`). Windows PowerShell 5.1 and some editors write it; it hid the actor line, and the run stopped with exit 2 (`Missing actor`; `docs/HOLES.md` #20). When a mark is removed, a plain Bash file runs from the copy instead of its own path, because Bash would read the mark as part of the first command name. Only the first mark is skipped. (2) On an `sh` line, `$_` at the start of the script is again the value Bash starts with; it was `EXIT`, the last argument of the trap that 0.16.0 sets through `BASH_ENV`. With a caller's `BASH_ENV`, `$_` is what its last command left, as in plain Bash (it was the path of that file). New fences: the sections `bom_first` and `underscore_start` of `tests/test.sh`; new mutations: `bom_kept`, `bom_pure_orig`, `underscore_lost`, `underscore_user_lost`. |
 | 0.24.3 | Five fixes, from issues #2 to #6. (1) `--again` checks a kept `write` again against its `@expect` and `@reject`; a write that did not pass no longer becomes `ok`. (2) `Broken pipe` on standard error excuses only the exit codes a writer ends with when its reader closes (1, 101, 120); an unrelated message no longer makes exit 7 on the left `ok`. (3) `grep` and `cmp` are checked before a script is read (exit 2, `"missing"` in the JSON). While running, grep's exit 2 or more makes the line `unknown`, and a comparison that `cmp` could not finish keeps the earlier result as `unknown` instead of acting twice. (4) Under `--again`, a line no longer waits for a line above that waits for it through a group (`@tx`); the two used to wait for each other and ended as `err` without starting. A line that never started is now reported as such. (5) `@undo` and `@after()` on a line of their own attach to the next statement. New fences: the section `i243_*` of `tests/test.sh`; 13 new mutations. |
+| 0.24.5 | A mark right after `=` (`name = @strict sh(...)`) is read as a mark. The line used to become plain Bash and end with `name: command not found` (127) while the other lines ran. A misspelled mark there is refused before anything runs, and a mark at the end of a statement is refused with the places where marks go. |
 | 0.24.4 | Two fixes and one correction. (1) `read("-")` reads the file named `-`; it used to read the standard input of `svar`. (2) The standard error a rescue receives through `!\|` keeps its trailing bytes; a newline was added when there was none, and several were reduced to one. (3) Section 3.4 advised quoting a spliced value as `"{name.out}"`. That does not stop a `$(...)` inside the value from running, so the section now says to hand data over with `{name.path}`, a pipe or `\|*`. |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 

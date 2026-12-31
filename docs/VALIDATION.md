@@ -1,3 +1,18 @@
+# Svar 0.24.5 validation
+
+One fix. Measured on 2026-12-31. `bin/svar` SHA-256 `abce4918997ac6bcd793139ee6caffe9643842485d4e18ef31532539cb674419`.
+
+- `name = @strict sh(...)` was not recognized as a statement: no accepted form allowed `@` after `=`. The line became plain Bash and ended with `name: command not found` (127), while the lines that do not depend on it ran. Marks are now read by one function, at the head of a statement and right after `=`. The plan is byte for byte the same in both places (`i245_plan_*`).
+- A misspelled mark after `=` is refused before anything runs. A mark at the end of a statement was already refused; the message now says where marks go.
+- `a = @notice x` still calls the Bash function `a` (`i245_bash_fn2`).
+
+What was run:
+
+- WSL Bash 5.3.9: `test.sh` 430 passed, 0 skipped; `laws.sh` 32; `l4-io.sh` 49; `l4-resume.sh` 104; `langs.sh` 90; `ascii.sh`, `compat.sh` and `nopython.sh` passed.
+- Windows Git Bash 5.3.15: the 11 new checks passed. Nine of them do not pass on 0.24.4; the other two keep Bash lines as Bash.
+- Mutations, on both systems: the four new ones (`i245_*`) and four whose text moved (`i243_anno_after`, `i243_anno_undo`, `anno_any_at`, `anno_known_only`) are red.
+- Not run for this release: the rest of the main suite on Windows, `l4-text.sh`, `service-cleanup.sh`, and the whole inventory of mutations.
+
 # Svar 0.24.4 validation
 
 Two fixes and one correction of the documentation. Measured on 2026-12-31. `bin/svar` SHA-256 `c763c42050be666b948f1c86c07ac4a2199dd770a2cdbfbd912bdd0e702d4fdb`.

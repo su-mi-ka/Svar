@@ -27,7 +27,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.24.4
+SVAR_VERSION=0.24.5
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -238,6 +238,7 @@ declare -A MSG_EN=(
   [parse_again_count]='Expected a retry count for .again.'
   [parse_again_idem]='.again requires @idem to allow repeated execution.'
   [parse_again_serve]='.again cannot be applied to a statement with @serve.'
+  [parse_trailing_mark]='The mark '\''%s'\'' is at the end of the statement. Marks go before the name or right after "=": @strict name = sh(...), or name = @strict sh(...).'
   [parse_trailing_input]='Unexpected text at the end of the statement '\''%s'\''.'
   [parse_missing_receiver]='{_.…} requires a receiver.'
   [parse_unreadable_file]='Cannot read file '\''%s'\''.'
@@ -456,6 +457,7 @@ declare -A MSG_JA=(
   [parse_again_count]='.again の回数が読めない'
   [parse_again_idem]='.again は @idem（二度やってよい）の行にしか付けられない'
   [parse_again_serve]='@serve の行に .again は付けられない'
+  [parse_trailing_mark]='文の終わりに印「%s」がある。印は文の頭か = のすぐ後に書く: @strict 名 = sh(…) か 名 = @strict sh(…)'
   [parse_trailing_input]='行の終わりに読めない字「%s」がある'
   [parse_missing_receiver]='受け手が無いのに {_.…} がある'
   [parse_unreadable_file]='読めないファイル「%s」'
@@ -918,14 +920,9 @@ fix_report() {
   jset quoted "$source"
   printf '{"repair":{"mode":"%s","action":"%s","changes":[%s],"source":%s}}\n' "$FIX_MODE" "$action" "$FIX_EDITS" "$quoted"
 }
-parse_stmt() {
-  local i=$N
-  NAME[i]='' KIND[i]='' ARG[i]='' RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$LNO
-  ARAW[i]=0 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]='' HOLD[i]='' TX[i]='' RESC[i]=0 AFT[i]='' AFTSET[i]=0 UNDO[i]=0
-  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]='' SUBPLAN[i]=''
-  local m c token rhs receiver_pos receiver_len operator_pos k parent
-  local -a strict_pos=() fragments=("${mark_lines[@]}" "$SRCI")
-  mark_lines=()
+# parse_marks — 印を並んでいるだけ読む（parse_stmt の i・token・m・strict_pos を使う）。文の頭と、= のすぐ後（0.24.5）で呼ぶ
+# parse_marks reads a run of marks into the statement parse_stmt is building: at its head, and right after = (0.24.5)
+parse_marks() {
   while [[ ${LINE:POS:1} == '@' ]]; do
     token=$POS
     ((POS++)); read_ident m; skip_ws
@@ -962,9 +959,20 @@ parse_stmt() {
       *) fail2_msg "$LNO" parse_unknown_annotation "$m" ;;
     esac
   done
+}
+parse_stmt() {
+  local i=$N
+  NAME[i]='' KIND[i]='' ARG[i]='' RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$LNO
+  ARAW[i]=0 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]='' HOLD[i]='' TX[i]='' RESC[i]=0 AFT[i]='' AFTSET[i]=0 UNDO[i]=0
+  IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]='' SUBPLAN[i]=''
+  local m c token rhs receiver_pos receiver_len operator_pos k parent
+  local -a strict_pos=() fragments=("${mark_lines[@]}" "$SRCI")
+  mark_lines=()
+  parse_marks
   local nm t
   if [[ -n $STMT_LNO ]]; then LNO=$STMT_LNO SRCL[i]=$STMT_LNO STMT_LNO=''; fi
   read_ident nm; skip_ws; want '='
+  parse_marks
   [[ $nm == _ ]] && fail2_msg "$LNO" parse_reserved_name
   [[ -n ${IDX[$nm]+x} ]] && fail2_msg "$LNO" parse_duplicate_name "$nm"
   rhs=$POS
@@ -1079,6 +1087,7 @@ parse_stmt() {
     [[ -z ${SVK[i]} ]] || fail2_msg "$LNO" parse_again_serve
   fi
   skip_ws
+  [[ ${LINE:POS:1} == '@' ]] && fail2_msg "$LNO" parse_trailing_mark "${LINE:POS}"
   [[ $POS -lt ${#LINE} ]] && fail2_msg "$LNO" parse_trailing_input "${LINE:POS}"
   # 待つ相手: 受け手と、命令の字・場所・書く中身（埋める塊だけ）・読み戻しの中で読んだ行
   local deps=() reads=() r k w=$FLOOR d src
@@ -1168,8 +1177,17 @@ B1="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*\\("
 B2="${ID}[${SP}]+=[${SP}]+(${CALLS})[${SP}]*<<"
 B3="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*(${OPS})[${SP}]*${ID}[${SP}]*\\("
 B4="${ID}[${SP}]+=[${SP}]+${ID}[${SP}]*(${OPS})[${SP}]*(${CALLS})[${SP}]*<<"
-RE_ST="^(${B1}|${B2}|${B3}|${B4})"
-RE_STA="^@[a-z]+.*[${SP})](${B1}|${B2}|${B3}|${B4})"
+# 0.24.5: 名 = @印 呼び出し( も文と認める。前は = の後の @ をどの形も許さず、行が丸ごと素の bash になっていた
+# （「名: command not found」の 127 になり、ほかの行はそのまま走った）。書き間違えた印は、後ろが呼び出しか、
+# @名(中身) の形（bash では必ず構文の誤り）の時だけ拾う。a = @notice x は bash の関数 a の呼び出しのまま
+# 0.24.5: name = @mark call( is a statement too. No form allowed @ after =, so the whole line became plain Bash: "name:
+# command not found", exit 127, while the other lines ran. A misspelled mark is caught only before a call, or as
+# @name(something), always a syntax error in bash; a = @notice x still calls the bash function a
+MARKS='idem|pure|strict|in|serve|timeout|expect|reject|verify|hold|tx|after|undo'
+B5="${ID}[${SP}]+=[${SP}]+@(${MARKS})([${SP}(]|\$)"
+B6="${ID}[${SP}]+=[${SP}]+@[a-z_]+([${SP}]+(${CALLS})[${SP}]*(\\(|<<)|\\([^)])"
+RE_ST="^(${B1}|${B2}|${B3}|${B4}|${B5}|${B6})"
+RE_STA="^@[a-z]+.*[${SP})](${B1}|${B2}|${B3}|${B4}|${B5}|${B6})"
 RE_OPEN='unexpected EOF|unexpected end of file|here-document at line'
 is_stmt() { [[ $1 =~ $RE_ST || $1 =~ $RE_STA ]]; }
 # 印だけの行（@timeout(60) など。文が同じ行に無い）。次の文の頭へ付ける（0.13.0）。印の行と見るのは二つだけ:
@@ -1182,7 +1200,7 @@ is_stmt() { [[ $1 =~ $RE_ST || $1 =~ $RE_STA ]]; }
 # 単独の行に書くと次の文に付かずに素の bash の行になっていた（issue #6）
 # 0.24.3: @after and @undo are mark names too. They were missing, and @after() has empty parentheses, so on a line of
 # their own they became plain Bash lines instead of attaching to the next statement (issue #6)
-RE_ANNO_ONLY="^@(idem|pure|strict|in|serve|timeout|expect|reject|verify|hold|tx|after|undo)([${SP}(]|\$)|^@[a-z_]+\\([^)]"
+RE_ANNO_ONLY="^@(${MARKS})([${SP}(]|\$)|^@[a-z_]+\\([^)]"
 # bare_complete — 続いている素の bash が、文として閉じているか（引用・複合文・ヒアドキュメント・行末の \ の途中でないか）。
 # 途中なら、svar の文に見える行も bash の字（ヒアドキュメントの中身など）として、その塊へ続ける
 bare_complete() {

@@ -1666,6 +1666,38 @@ ok i244_rescue_two_newlines '((RC == 0)) && field n2 "\"out\":\"3\""'
 printf '%s\n' 'As t, plz.' 'bad = sh("nosuchcommand244")' 'seen = bad !| sh("cat")' >"$T/i244/name.svar"
 OUT=$(bash "$SVAR" "$T/i244/name.svar" 2>&1); RC=$?
 ok i244_err_names_line '((RC == 0)) && field seen "svar:bad: line 1: nosuchcommand244"'
+# --- 0.24.5: = のすぐ後に書いた印（名 = @strict sh(…)）は、文の頭に書いた印と同じ ---
+# 前は文と認めずに素の bash の行になり、「名: command not found」の 127 になって、ほかの行はそのまま走った
+mkdir -p "$T/i245"
+head_and_after() { # head_and_after 名 頭に書いた文 = の後に書いた文 — 計画が一字も違わない
+  printf '%s\n' 'As t, plz.' 'seed = sh("true")' "$2" >"$T/i245/h.svar"
+  printf '%s\n' 'As t, plz.' 'seed = sh("true")' "$3" >"$T/i245/a.svar"
+  P1=$(bash "$SVAR" --plan "$T/i245/h.svar" 2>&1); OUT=$(bash "$SVAR" --plan "$T/i245/a.svar" 2>&1); RC=$?
+  ok "i245_plan_$1" '((RC == 0)) && [[ $OUT == "$P1" ]] && ! has "\"name\":\"bash:"'
+}
+head_and_after call '@strict a = sh("echo hi")' 'a = @strict sh("echo hi")'
+head_and_after recv '@timeout(5) a = seed ?. sh("echo hi")' 'a = @timeout(5) seed ?. sh("echo hi")'
+head_and_after pipe '@strict a = seed | sh("cat")' 'a = @strict seed | sh("cat")'
+head_and_after two '@strict @after(seed) a = sh("echo hi")' 'a = @strict @after(seed) sh("echo hi")'
+head_and_after both '@strict @expect("hi") a = sh("echo hi")' '@strict a = @expect("hi") sh("echo hi")'
+printf '%s\n' 'As t, plz.' "a = @strict sh <<'END'" 'false | true' 'echo "after"' 'END' >"$T/i245/block.svar"
+OUT=$(bash "$SVAR" "$T/i245/block.svar" 2>&1); RC=$?
+ok i245_block_strict '((RC == 1)) && field a "\"state\":\"err\"" && ! has "\"name\":\"bash:"'
+# 書き間違えた印は、ほかの行を一つも走らせずに断る
+printf '%s\n' 'As t, plz.' 'ran = sh("echo RAN245")' 'a = @strcit sh("echo hi")' >"$T/i245/typo.svar"
+OUT=$(bash "$SVAR" "$T/i245/typo.svar" 2>&1); RC=$?
+ok i245_typo '((RC == 2)) && has "知らない印「@strcit」" && ! has RAN245'
+# 文の終わりに書いた印は、置く所を言って断る
+printf '%s\n' 'As t, plz.' 'ran = sh("echo RAN245")' 'a = sh("echo hi") @strict' >"$T/i245/tail.svar"
+OUT=$(bash "$SVAR" "$T/i245/tail.svar" 2>&1); RC=$?
+ok i245_tail '((RC == 2)) && has "印は文の頭か = のすぐ後に書く" && ! has RAN245'
+printf '%s\n' 'As t, plz.' "a = sh <<'END' @strict" 'echo hi' 'END' >"$T/i245/tail2.svar"
+OUT=$(bash "$SVAR" "$T/i245/tail2.svar" 2>&1); RC=$?
+ok i245_tail_block '((RC == 2)) && has "印は文の頭か = のすぐ後に書く"'
+# = の後が @ でも、印の形でなければ素の bash のまま（bash の関数 a を呼ぶ）
+printf '%s\n' 'As t, plz.' 'a() { printf "<%s>" "$@"; }; a = @notice x' >"$T/i245/fn.svar"
+printf '%s\n' 'As t, plz.' 'a() { printf "<%s>" "$@"; }' 'a = @notice x' >"$T/i245/fn2.svar"
+for f in fn fn2; do OUT=$(bash "$SVAR" "$T/i245/$f.svar" 2>&1); RC=$?; ok "i245_bash_$f" '((RC == 0)) && has "<=><@notice><x>"'; done
 printf '\n%s 通過 / %s 通らなかった / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"
