@@ -27,7 +27,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.24.3
+SVAR_VERSION=0.24.4
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -1450,6 +1450,8 @@ run_call() {
   case $kind in
     say) printf '%s' "$arg" >"$P.out"; rc=0 ;;
     read) local reader; reader=(cat -- "$arg")
+      # 0.24.4: 名前が - のファイルも読む（cat -- - は標準入力を読む）/ a file named - is a file; "cat -- -" would read standard input
+      if [[ $arg == - ]]; then reader=(cat ./-); fi
       [[ -n $tmo ]] && reader=(timeout -k 1 "$tmo" "${reader[@]}")
       { ( [[ -z $dir ]] || cd -- "$dir" || exit 126; "${reader[@]}" ) >"$P.out" 2>"$P.err"; } 2>"$P.notice"; rc=$? ;;
     write)
@@ -1596,7 +1598,10 @@ run_call() {
         if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi
         exec "${runner[@]}" ) >"$P.out" 2>"$monitor" <"$inp"; } 2>"$P.notice"; rc=$?
       if [[ -n $tmo && -s $monitor && $rc != 124 && $rc != 137 ]]; then cat -- "$monitor" >>"$P.err"; fi
-      if [[ -s $P.err && -n $shown ]]; then local e; e=$(<"$P.err"); printf '%s\n' "${e//"$shown"/svar:$nm}" >"$P.err"; fi ;;
+      # 0.24.4: 台本の道を行の名前に替えるのは、その字が在る時だけ。末尾の改行は書いたまま残す（!| がこのバイトを読む）
+      # 0.24.4: rewrite the script path only where it appears, and keep the trailing newlines as written (!| reads these bytes)
+      if [[ -s $P.err && -n $shown ]]; then local e; e=$(<"$P.err")
+        if [[ $e == *"$shown"* ]]; then e=$(cat -- "$P.err"; printf x); e=${e%x}; printf '%s' "${e//"$shown"/svar:$nm}" >"$P.err"; fi; fi ;;
   esac
   printf '%s' "$rc" >"$P.code"
 }

@@ -1646,6 +1646,26 @@ ok i243_after_alone_eof '((RC == 2)) && has "3 行目"'
 printf '%s\n' 'As t, plz.' 'work = sh("exit 7")' '@undo' >"$T/i243/u3.svar"
 OUT=$(bash "$SVAR" "$T/i243/u3.svar" 2>&1); RC=$?
 ok i243_undo_alone_eof '((RC == 2)) && has "3 行目"'
+# --- 0.24.4: 名前が - のファイル・救済へ渡す標準エラーの末尾 ---
+mkdir -p "$T/i244"
+printf 'the file' >"$T/i244/-"
+printf '%s\n' 'As t, plz.' 'a = read("-")' >"$T/i244/dash.svar"
+OUT=$(printf 'the stdin' | bash "$SVAR" --in "$T/i244" "$T/i244/dash.svar" 2>&1); RC=$?
+ok i244_read_dash '((RC == 0)) && field a "\"out\":\"the file\""'
+cat >"$T/i244/tail.svar" <<'E'
+As t, plz.
+none = sh("printf x >&2; exit 1")
+two = sh("printf 'y\n\n' >&2; exit 1")
+n0 = none !| sh("wc -c | tr -d ' '")
+n2 = two !| sh("wc -c | tr -d ' '")
+E
+OUT=$(bash "$SVAR" "$T/i244/tail.svar" 2>&1); RC=$?
+ok i244_rescue_no_newline '((RC == 0)) && field n0 "\"out\":\"1\""'
+ok i244_rescue_two_newlines '((RC == 0)) && field n2 "\"out\":\"3\""'
+# 道を行の名前に替える時も、末尾は書いたまま（bash の構文エラーの知らせに台本の道が載る）
+printf '%s\n' 'As t, plz.' 'bad = sh("nosuchcommand244")' 'seen = bad !| sh("cat")' >"$T/i244/name.svar"
+OUT=$(bash "$SVAR" "$T/i244/name.svar" 2>&1); RC=$?
+ok i244_err_names_line '((RC == 0)) && field seen "svar:bad: line 1: nosuchcommand244"'
 printf '\n%s 通過 / %s 通らなかった / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"

@@ -1,3 +1,18 @@
+# Svar 0.24.4 validation
+
+Two fixes and one correction of the documentation. Measured on 2026-12-31. `bin/svar` SHA-256 `c763c42050be666b948f1c86c07ac4a2199dd770a2cdbfbd912bdd0e702d4fdb`.
+
+- `read("-")` ran `cat -- -`, which reads standard input, so the line was `ok` with the caller's input instead of the file named `-`. It now reads `./-`.
+- The standard error of a line was rewritten through `$(...)` to replace the path of the temporary script with the name of the line. That added a newline when the text had none and reduced several to one, and a rescue (`!|`) received the changed bytes. The text is now rewritten only when the path appears in it, and the trailing bytes stay as written.
+- Section 3.4 advised quoting a spliced value (`"{name.out}"`). A `$(...)`, a backtick or a quote inside the value still runs or ends the string. The section now says so, and points to `{name.path}`, a pipe and `|*`.
+
+This was a targeted run, not the whole set:
+
+- WSL Bash 5.3.9: `test.sh` 419 passed, 0 skipped; `laws.sh` 32; `l4-io.sh` 49; `langs.sh` 90.
+- Windows Git Bash 5.3.15: the four new checks (`i244_*`) passed. Three of them do not pass on 0.24.3; the fourth keeps the existing replacement of the script path.
+- The two new mutations (`i244_read_dash`, `i244_err_newline`) are red on both systems.
+- Not run for this release: the rest of the main suite on Windows, `compat.sh`, `l4-resume.sh`, `l4-text.sh`, `nopython.sh`, `service-cleanup.sh`, and the whole inventory of mutations.
+
 # Svar 0.24.3 validation
 
 Five fixes, from issues #2 to #6. Measured on 2026-12-22. `bin/svar` SHA-256 `789bcb5c19353cbe1dbc848cb571d6d371356aaa8bb504d5ffdf55f0771e27ee`.
