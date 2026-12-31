@@ -1,3 +1,20 @@
+# Svar 0.24.6 validation
+
+Three fixes, from issues #7 to #9. Measured on 2026-12-31. `bin/svar` SHA-256 `f503f1c1b7c79de0fa7a126acffa4a4912d4e7832e03004a91322fa191b85577`.
+
+- #7 Only the last pipeline of an `sh` line was read, so one command after it hid a left side that did not pass: the line was `ok` and `?.` ran the next step. A DEBUG trap now records every top-level pipeline whose left exited other than 0 or 141, with its command texts. A recorded text gives a name only when it matches a pipeline of the script; otherwise the line is `unknown`. All eight shapes tried (`;`, `&&`, a new line, `for`, `if`, `case`, a second pipeline, `sed` on the right) are `err`, and the step after `?.` is `skipped`.
+- #8 A name with a path was shortened to its last part, so `script/test` followed the contract of the builtin `test`. Only names in system tool directories are shortened now. Exit 1 behind `sudo` is `unknown`, because sudo exits 1 when it could not run the command. `sudo -n` no longer swallows the command name.
+- #9 `--fix` proposes `?|` for `|` and `?|*` for `|*`, for review, under the same condition as `?.`. With the proposal applied, the example of the issue keeps its file.
+- The shape warning also sees a command followed by `;`, `)`, `&` or `|` (`| cat; ...`).
+
+What was run:
+
+- WSL Bash 5.3.9: `test.sh` 447 passed, 0 skipped; `laws.sh` 32. `l4-io.sh` 49, `l4-resume.sh` 104, `langs.sh` 90 and `ascii.sh` passed on the first draft of this version, before two corrections to how recorded texts are compared.
+- Windows Git Bash 5.3.15: the 17 new checks passed; 16 of them do not pass on 0.24.5, and the other shows that the trap leaves `$_`, `$?`, `BASH_REMATCH` and `set -e` as they were. `laws.sh` 32 and `fix.sh` passed.
+- Mutations on WSL: the ten new ones (`i246_*`) and 18 older ones around `|` are red.
+- Not run for this release: the rest of the main suite and the mutations on Windows, `l4-text.sh`, `service-cleanup.sh`, and the whole inventory of mutations.
+- Known limit: the trap costs about 0.05 ms per command on the machine measured, only on lines that contain a `|` and state no success condition.
+
 # Svar 0.24.5 validation
 
 One fix. Measured on 2026-12-31. `bin/svar` SHA-256 `abce4918997ac6bcd793139ee6caffe9643842485d4e18ef31532539cb674419`.

@@ -162,7 +162,9 @@ i = sh("(exit 3) | cat")
 j = sh("printf 'x\n' | grep -c q | cat; printf 'y\n' | grep z | cat")
 E
 run 1
-is g err; is h unknown; is i unknown; is j unknown
+is g err; is h unknown; is i unknown
+# 0.24.6: 並びが二つあっても、罠の控えでどちらの左も名を読める（どちらも grep の 0 件） / with two pipelines both lefts are named
+is j ok
 
 # --- 単位元: 何も無い記術は ok・何も生成しなかった展開は skipped（ok とは言わない）
 # --- Identity: an empty script is ok; an expansion that generated nothing is skipped, never called ok

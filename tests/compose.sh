@@ -191,13 +191,16 @@ seen = sh("echo fine")
 @strict strict = sh("echo fine | tail -1")
 @expect("fine") ex = sh("echo fine | tail -1")
 alt = sh("false || echo fine")
-multi = sh("echo a | cat; echo b | tail -1")
+multi = sh("f() { echo a | sort -u; }; f; echo b | tail -1")
 blk = sh <<'END'
+(
 echo a | cat
+)
 true
 END
 E
 # 0.16.0: 左が落ちた最後の | は unknown（返事の文も別）。罠で読めなかった | は、今までどおり形で名指す
+# 0.24.6: 一番外の | は途中の物も読めるようになったので、読めない形は関数と ( ) の中で作る
 ok reply_piped_named '((RC == 3)) && field hidden "\"state\":\"unknown\"" && has "できたと言える: seen、strict、ex、alt" && has "| の左が通らなくても、この行の状態には出ない" && has "でもよい）: multi、blk" && has "hidden（左が終了 1）"'
 
 # --- 0.16.0: sh の行は BASH_ENV の EXIT の罠で、最後の | の終了コードを読む。終了 0 でも左が落ちていれば ok と言わない ---
@@ -209,7 +212,7 @@ fine = sh("echo ok | tail -1")
 two = sh("cd . && f=false && $f | cat")
 leak = sh("echo \"[${BASH_ENV-}][${SVAR_PIPE_OUT-}][${SVAR_USER_BASH_ENV-}]\"")
 nest = sh("bash -c 'false | cat'; echo done")
-lastok = sh("false | cat; true")
+lastok = sh("grep zzz /dev/null | cat; true")
 endcat = sh("echo a; echo b | cat")
 sigq = sh("true | cat; seq 1 200000 | head -1")
 quo = sh("echo '|' >/dev/null; seq 1 200000 | head -1")
@@ -219,7 +222,7 @@ ok pipe_left_unknown '((RC == 3)) && field gone "\"state\":\"unknown\"" && field
 # 0.24.0: 引用の中の | は並びではないと読めるようになった（quo は名を読めて「できたと言える」）。名を読めない左は、並びが二つある台本（sigq）で作る
 ok pipe_left_sigpipe 'field sig "\"state\":\"ok\"" && field sig "\"out\":\"1\"" && field sigq "\"state\":\"ok\""'
 ok pipe_left_env_clean 'field leak "\"out\":\"[][][]\"" && field nest "\"state\":\"ok\""'
-ok pipe_left_observed_done 'has "できたと言える: sig、fine、leak、nest、lastok、endcat、quo" && has "でもよい）: sigq" && field quo "\"state\":\"ok\""'
+ok pipe_left_observed_done 'has "できたと言える: sig、fine、leak、nest、lastok、endcat、sigq、quo" && ! has "でもよい）: sigq" && field quo "\"state\":\"ok\""'
 # 0.23.0: 名を読める左は、Auto に関わらず命令の決まりで判じる（false は通らない、SIGPIPE は通らなかったことにしない）
 for flag in --auto ''; do
 run c_pipe_known ${flag:+"$flag"} <<'E'

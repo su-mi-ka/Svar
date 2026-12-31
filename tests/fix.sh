@@ -270,9 +270,10 @@ for flag in --auto --no-auto ''; do
   [[ $(state_of missing) == '"state":"err"' ]] && grep -F '"name":"missing"' actual | grep -Fq 'grep (exit 2) did not pass' || fail "${flag:-default} grep exit 2 is a failure"
   [[ $(state_of crash) == '"state":"err"' ]] && grep -F '"name":"crash"' actual | grep -Fq 'sh (exit 3) did not pass' || fail "${flag:-default} a failed command on the left"
   # 0.24.0: pipelines are counted, not | characters. A | inside quotes no longer hides the command on the left;
-  # a script with two pipelines still does (which one ran last is not read from the text).
+  # 0.24.6: with two pipelines the trap's record of the command texts tells which one it was.
+  [[ $(state_of two) == '"state":"err"' ]] && grep -F '"name":"two"' actual | grep -Fq 'sh (exit 3) did not pass' || fail "${flag:-default} two pipelines: the second is named"
   [[ $(state_of quoted) == '"state":"err"' ]] && grep -F '"name":"quoted"' actual | grep -Fq 'sh (exit 3) did not pass' || fail "${flag:-default} a | inside quotes is not a pipeline: the command on the left is still read"
-  for k in listing dynamic closed two fooled aliased; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "${flag:-default} $k must stay unknown"; done
+  for k in listing dynamic closed fooled aliased; do [[ $(state_of "$k") == '"state":"unknown"' ]] || fail "${flag:-default} $k must stay unknown"; done
   [[ $(state_of reader) == '"state":"ok"' ]] || fail "${flag:-default} Broken pipe means the reader closed"
   grep -F '"name":"listing"' actual | grep -Fq 'exited 2' || fail "${flag:-default} unknown keeps its note"
   grep -F '"name":"fooled"' actual | grep -Fq 'exited 1' || fail "${flag:-default} a function named grep keeps the unknown note"

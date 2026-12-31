@@ -1698,6 +1698,96 @@ ok i245_tail_block '((RC == 2)) && has "印は文の頭か = のすぐ後に書�
 printf '%s\n' 'As t, plz.' 'a() { printf "<%s>" "$@"; }; a = @notice x' >"$T/i245/fn.svar"
 printf '%s\n' 'As t, plz.' 'a() { printf "<%s>" "$@"; }' 'a = @notice x' >"$T/i245/fn2.svar"
 for f in fn fn2; do OUT=$(bash "$SVAR" "$T/i245/$f.svar" 2>&1); RC=$?; ok "i245_bash_$f" '((RC == 0)) && has "<=><@notice><x>"'; done
+# --- 0.24.6: イシュー #7・#8・#9（2026-12-31・別の Claude が作者の頼みで動かして見つけた三件） ---
+mkdir -p "$T/i246/script" "$T/i246/sb" "$T/i246/w"
+printf 'echo "12 tests, 1 failed"\nexit 1\n' >"$T/i246/check.sh"; cp "$T/i246/check.sh" "$T/i246/run_unit.sh"
+printf 'echo "12 tests, 0 failed"\n' >"$T/i246/good.sh"; cp "$T/i246/good.sh" "$T/i246/run_integration.sh"
+printf '#!/bin/sh\necho "12 tests, 1 failed"\nexit 1\n' >"$T/i246/script/test"; printf '#!/bin/sh\nexit 1\n' >"$T/i246/sb/sudo"
+chmod +x "$T/i246/script/test" "$T/i246/sb/sudo"; printf 'all good\n' >"$T/i246/app.log"
+# #7: 途中の | の左も見る。後ろに命令があっても、for や if の中でも、通らなかった検査は ok にならず ?. は走らない
+run i246_mid --in "$T/i246" <<'E'
+As t, plz.
+b1 = sh("bash check.sh | tail -n 1; echo done")
+b2 = sh("bash check.sh | tail -n 1 && echo done")
+b3 = sh("bash check.sh | tail -n 1\necho done")
+b4 = sh("bash check.sh | sed s/x/y/; echo done")
+b5 = sh("for t in unit integration; do bash run_$t.sh | tail -n 1; done")
+b6 = sh("if bash check.sh | tail -1; then echo yes; fi")
+b7 = sh("case a in a) bash check.sh 2>/dev/null | tail -1;; esac; true")
+b8 = sh("bash check.sh 2>&1 | tail -1; bash good.sh | tail -1")
+ship = b1?.sh("echo shipped > release.txt")
+E
+for k in b1 b2 b3 b4 b5 b6 b7 b8; do ok "i246_mid_$k" 'field "$k" "\"state\":\"err\"" && field "$k" "| の左の bash（終了 1）が通らなかった"'; done
+ok i246_mid_ship '((RC == 1)) && field ship "\"state\":\"skipped\"" && [[ ! -e $T/i246/release.txt ]]'
+# 通った検査・grep の 0 件・読むのをやめた左は ok のまま。どの左も見たので、形の警告も出さない
+run i246_good --in "$T/i246" <<'E'
+As t, plz.
+g1 = sh("bash good.sh | tail -n 1; echo done")
+g2 = sh("grep -c zzz app.log | tail -1; grep good app.log | head -1; grep zzz app.log | wc -l")
+g3 = sh("seq 1 100000 | head -1; echo ok")
+g4 = sh("grep zzz app.log | wc -l; grep yyy app.log | wc -l; true")
+g5 = sh <<'SH'
+cat <<EOF 2>/dev/null | grep nothing | sort
+a | b
+EOF
+grep zzz app.log >&2 | cat
+echo done
+SH
+E
+ok i246_good '((RC == 0)) && has "できたと言える: g1、g2、g3、g4、g5" && ! has "| の左が"'
+# 名を読めない左は、途中でも当て推量しない。{ } が並びの一つなら罠の控えがずれるので、控えた字を名に使わない
+run i246_dark --in "$T/i246" <<'E'
+As t, plz.
+u1 = sh("x=false; $x | tail -1; echo done")
+u2 = sh("{ false; } | cat; echo done")
+u3 = sh("true | cat; { false; } | cat; echo a; echo b")
+E
+ok i246_dark '((RC == 3)) && field u1 "\"state\":\"unknown\"" && field u2 "\"state\":\"unknown\"" && field u3 "\"state\":\"unknown\"" && has "u3（左が終了 1）"'
+# 罠から見えない | （関数・( )・$( )・裏・パイプの中の while）と、自分で PIPESTATUS を読む台本は、形で名指す
+run i246_hidden --in "$T/i246" <<'E'
+As t, plz.
+n1 = sh("f() { echo a | cat; }; f; echo done")
+n2 = sh("(echo a | cat); echo done")
+n3 = sh("y=$(echo a | cat); echo done")
+n4 = sh("echo a | cat & wait; echo done")
+n5 = sh("echo a | while read -r l; do echo $l | cat; done; echo done")
+n6 = sh("bash check.sh | tail -1; echo ${PIPESTATUS[0]}")
+E
+ok i246_hidden '((RC == 0)) && has "でもよい）: n1、n2、n3、n4、n5、n6"'
+# 見張りの罠は、台本から見える値を変えない
+run i246_quiet --in "$T/i246" <<'E'
+As t, plz.
+o1 = sh("echo a b; echo \"[$_]\"; false; echo \"$?\"; [[ abc =~ b ]]; true | true; echo \"${BASH_REMATCH[0]}\"")
+o2 = sh("set -eu; true | cat; false || true; echo alive")
+o3 = sh("set -x; true | cat")
+E
+ok i246_quiet '((RC == 0)) && field o1 "\"out\":\"a b\\n[b]\\n1\\nb\"" && field o2 "\"out\":\"alive\"" && ! has "__svar_pd"'
+# #8: 道つきの名は自分の台本。sudo の終了 1 は、後ろの命令の答えと読まない
+run i246_name --in "$T/i246" <<'E'
+As t, plz.
+p1 = sh("script/test | tail -n 1")
+p2 = sh("/usr/bin/grep zzz app.log | tail -n 1")
+p3 = sh("PATH=$PWD/sb:$PATH; sudo -u nouser grep -c ERROR app.log | tail -n 1")
+p4 = sh("PATH=$PWD/sb:$PATH; sudo -n grep -c ERROR app.log | tail -n 1")
+E
+ok i246_name_path 'field p1 "\"state\":\"err\"" && field p1 "script/test（終了 1）が通らなかった" && field p2 "\"state\":\"ok\""'
+ok i246_name_sudo 'field p3 "\"state\":\"unknown\"" && field p4 "\"state\":\"unknown\""'
+# #9: --fix は | と |* にも ?| と ?|* を勧める。読むだけの受け手には勧めない
+cat >"$T/i246/fix.svar" <<'E'
+As t, plz.
+gen = sh("echo a; exit 1")
+conf = gen | write("app.conf")
+each = gen |* sh("echo $SVAR_ITEM")
+kids = gen | svar()
+seen = read("app.log")
+page = seen | sh("cat")
+E
+OUT=$(bash "$SVAR" --fix "$T/i246/fix.svar" 2>&1); RC=$?
+ok i246_fix 'has "conf = gen ?| write(" && has "each = gen ?|* sh(" && has "kids = gen ?| svar()" && has "page = seen | sh(" && ! has "page = seen ?|"'
+bash "$SVAR" --fix "$T/i246/fix.svar" 2>/dev/null | head -1 | sed 's/.*"source":"//; s/"}}$//; s/\\n/\n/g; s/\\"/"/g' >"$T/i246/w/fixed.svar"
+printf 'port = 8080\n' >"$T/i246/w/app.conf"; cp "$T/i246/app.log" "$T/i246/w/"
+OUT=$(bash "$SVAR" --in "$T/i246/w" "$T/i246/w/fixed.svar" 2>&1); RC=$?
+ok i246_fix_kept '((RC == 1)) && field conf "\"state\":\"skipped\"" && [[ $(<"$T/i246/w/app.conf") == "port = 8080" ]]'
 printf '\n%s 通過 / %s 通らなかった / %s 飛ばした（%s・%s）\n' "$PASS" "$FAIL" "$SKIP" "$(bash --version | head -1)" "$SVAR"
 ((${#PARENTS[@]})) && printf '本物の境目の親: %s\n' "$(IFS=/; echo "${PARENTS[*]}")"
 ((${#SKIPNOTE[@]})) && printf '飛ばした訳: %s\n' "$(IFS=/; echo "${SKIPNOTE[*]}")"

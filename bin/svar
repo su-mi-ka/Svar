@@ -27,7 +27,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.24.5
+SVAR_VERSION=0.24.6
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -228,6 +228,7 @@ declare -A MSG_EN=(
   [fix_orphan]='This rescue has no receiver. Bind it to the immediately preceding named step. Only its err state selects this branch, without piping stdin.'
   [fix_receiver]='This rescue observes %s. If %s does not pass first, the guarded intermediate step is skipped. To recover the original operation, review this alternate receiver.'
   [fix_guard]='A dot waits for %s to finish in any state. If this step requires its success, use ?. to skip it unless the receiver is ok.'
+  [fix_guard_pipe]='A | passes on the output of %s in any state, even a partial one. If this step requires its success, use ?| (?|* for each item) to skip it unless the receiver is ok.'
   [fix_location]='The edit could not be mapped to a source token.'
   [fix_no_receiver]='No immediately preceding named Svar step for the rescue. Specify its receiver.'
   [parse_strict_call]='@strict supports only sh and wsl.'
@@ -327,10 +328,12 @@ declare -A MSG_EN=(
   [rt_reply_noisy]='Exited 0 but wrote to stderr, with no success condition (add @strict, @expect, @reject or @verify to judge it): %s'
   [rt_reply_piped]='Exited 0, but a command on the left of a pipe that did not pass would not show in the state (add @strict for pipefail, or @expect / @reject): %s'
   [rt_pipe_left]='Exited 0, but a command on the left of the last | exited %s'
-  [rt_reply_pipe_left]='Exited 0, but a command on the left of the last | did not (svar cannot tell a command that did not pass from grep finding nothing; add @strict to count it as not passed, or @expect / @reject): %s'
+  [rt_reply_pipe_left]='Exited 0, but a command on the left of a | did not (svar cannot tell a command that did not pass from grep finding nothing; add @strict to count it as not passed, or @expect / @reject): %s'
   [rt_pipe_left_item]='%s (left exited %s)'
   [rt_pipe_left_named]='%s (exit %s)'
   [rt_pipe_left_failed]='On the left of the last |, %s did not pass'
+  [rt_pipe_any_failed]='On the left of a |, %s did not pass'
+  [rt_pipe_any_left]='Exited 0, but a command on the left of a | exited %s'
   [rt_pipe_left_answered]='On the left of the last |, %s answered "nothing found" or "different", which still counts as passing'
   [rt_empty_run]='Nothing ran.'
   [rt_reply_literal]='Passed to Bash unchanged (Svar does not substitute inside Bash blocks): %s'
@@ -447,6 +450,7 @@ declare -A MSG_JA=(
   [fix_orphan]='受け手のない救済を直前の名前付き行に結びます。その行が err の時だけ実行し、標準入力は渡しません。'
   [fix_receiver]='この救済は %s を見ます。先に %s が通らないと、通るのを待つ中間行は skipped です。元の処理を救済する意図なら受け手の候補を確認してください。'
   [fix_guard]='. は %s がどの状態で終わっても後続を走らせます。成功が必要なら ?. で ok の時だけ走らせます。'
+  [fix_guard_pipe]='| は %s がどの状態で終わっても、途中までの出力でも渡します。成功が必要なら ?|（一つずつなら ?|*）で ok の時だけ走らせます。'
   [fix_location]='直す字を原文の行に対応づけられませんでした。'
   [fix_no_receiver]='救済の直前に名前付きの Svar 行がありません。受け手を指定してください。'
   [parse_strict_call]='@strict は sh・wsl だけ'
@@ -546,10 +550,12 @@ declare -A MSG_JA=(
   [rt_reply_noisy]='終了 0 だが標準エラーに出力がある（成功の条件を書いていない。@strict・@expect・@reject・@verify のどれかを置けば判じる）: %s'
   [rt_reply_piped]='終了 0 だが、| の左が通らなくても、この行の状態には出ない（@strict を付ければ pipefail で判じる。@expect・@reject でもよい）: %s'
   [rt_pipe_left]='終了 0 だが、最後の | の左が終了 %s で終わった'
-  [rt_reply_pipe_left]='終了 0 だが、最後の | の左が 0 以外で終わった（通らなかったのか grep の 0 件なのかは svar には分からない。@strict を付ければ通らなかったとして判じる。@expect・@reject でもよい）: %s'
+  [rt_reply_pipe_left]='終了 0 だが、| の左が 0 以外で終わった（通らなかったのか grep の 0 件なのかは svar には分からない。@strict を付ければ通らなかったとして判じる。@expect・@reject でもよい）: %s'
   [rt_pipe_left_item]='%s（左が終了 %s）'
   [rt_pipe_left_named]='%s（終了 %s）'
   [rt_pipe_left_failed]='最後の | の左の %sが通らなかった'
+  [rt_pipe_any_failed]='| の左の %sが通らなかった'
+  [rt_pipe_any_left]='終了 0 だが、| の左が終了 %s で終わった'
   [rt_pipe_left_answered]='最後の | の左の %sは「見つからない・違う」という答えで、通らなかったのではない'
   [rt_empty_run]='何も走らなかった'
   [rt_reply_literal]='bash の塊の中なので、埋めずにそのまま bash へ渡した（svar は bash の塊の中を埋めない）: %s'
@@ -1045,9 +1051,16 @@ parse_stmt() {
   if ((PIPE[i])) && [[ $C_KIND == say || $C_KIND == read ]]; then fail2_msg "$LNO" parse_pipe_call; fi
   if [[ $FIX_MODE == fix ]]; then
     local r=${RECV[i]}
-    if ((r >= 0 && !RESC[i] && !COND[i] && !PIPE[i] && !EACH[i])) && [[ ${KIND[r]} != read && ${KIND[r]} != say ]] && ((!PURE[r])); then
+    if ((r >= 0 && !RESC[i] && !COND[i])) && [[ ${KIND[r]} != read && ${KIND[r]} != say ]] && ((!PURE[r])); then
+      # 0.24.6: | と |* にも同じ提案を出す。通らなかった行の途中までの出力が write でファイルを置き換える（issue #9）
+      # 0.24.6: | and |* get the same proposal: a partial output of a line that did not pass can replace a file (issue #9)
+      if ((PIPE[i] || EACH[i])); then
+        msg fix_guard_pipe "${NAME[r]}"
+        fix_token "$operator_pos" 1 '?|' success_guard review "$MSG"
+      else
       msg fix_guard "${NAME[r]}"
       fix_token "$operator_pos" 1 '?.' success_guard review "$MSG"
+      fi
       COND[i]=1
     elif ((r >= 0 && RESC[i] && COND[r] && RECV[r] >= 0)) && ((!orphan)); then
       parent=${RECV[r]}
@@ -1609,10 +1622,12 @@ run_call() {
       fi
       # 0.16.0: 最後の | の左の終了コードを、BASH_ENV の EXIT の罠で読む（台本の字も行番号も変えない）
       # 0.16.0: an EXIT trap set through BASH_ENV records the last pipeline's exit codes (the script text is untouched)
-      if [[ $kind == sh ]]; then rm -f -- "$P.pipe" "$P.pipeleft"; printf '%s\n' "$PIPE_ENV" >"$P.benv"; fi
+      if [[ $kind == sh ]]; then rm -f -- "$P.pipe" "$P.pipe.log" "$P.pipeleft"; printf '%s\n' "$PIPE_ENV" >"$P.benv"; fi
+      local watch=''
+      if [[ $kind == sh && -z $PURE_ORIG ]] && ((!strict)) && pipe_watched "$nm" "$arg"; then watch=1; : >"$P.pipe.log"; fi
       { ( [[ -z $dir ]] || cd -- "$dir" || exit 126
         export MSYS_NO_PATHCONV=1
-        [[ $kind == sh ]] && export SVAR_USER_BASH_ENV=${BASH_ENV-} SVAR_PIPE_OUT=$P.pipe BASH_ENV=$P.benv
+        [[ $kind == sh ]] && export SVAR_USER_BASH_ENV=${BASH_ENV-} SVAR_PIPE_OUT=$P.pipe SVAR_PIPE_WATCH=$watch BASH_ENV=$P.benv
         if ((CALLER_LC_SET)); then export LC_ALL=$CALLER_LC; else unset LC_ALL; fi
         exec "${runner[@]}" ) >"$P.out" 2>"$monitor" <"$inp"; } 2>"$P.notice"; rc=$?
       if [[ -n $tmo && -s $monitor && $rc != 124 && $rc != 137 ]]; then cat -- "$monitor" >>"$P.err"; fi
@@ -1630,14 +1645,56 @@ put() { printf '%s' "$3" >"$W/$1.$2"; }
 # 呼んだ人の BASH_ENV がある時は、その中の最後の命令が残した $_ を RETURN の罠で拾って戻す（素の bash と同じ）
 # 0.24.2: $_ is saved at the start and given back at the end; it used to be EXIT, the last argument of the trap
 # command. With a caller's BASH_ENV, a RETURN trap keeps the $_ its last command left, as plain Bash does
-PIPE_ENV='__svar_u=$_; __svar_po=${SVAR_PIPE_OUT-}; __svar_ub=${SVAR_USER_BASH_ENV-}
-unset BASH_ENV SVAR_PIPE_OUT SVAR_USER_BASH_ENV
+# 0.24.6: | を含む行では DEBUG の罠も置き、台本の一番外を走った並びを、終わるたびに見る（issue #7）。左が 0 と 141 以外で
+# 終わった並びだけ、終了コードと命令の字を $P.pipe.log に残す。PIPESTATUS は次の並びまで変わらないので、前の命令の時と
+# 同じ値なら A（同じ値の別の並びか、見終えた並びか分からない）、違えば N と書く。400 件で書くのをやめて C を残す。
+# 罠は $_ を元に戻す（$? と PIPESTATUS は bash が戻す）。BASH_REMATCH と REPLY には触らない
+# 0.24.6: a line with a | also gets a DEBUG trap that looks at every top-level pipeline when it ends (issue #7). Only a
+# pipeline whose left exited other than 0 or 141 is written to $P.pipe.log, with its exit codes and command texts.
+# PIPESTATUS keeps its value until the next pipeline ends, so a repeated value is marked A (another pipeline with the
+# same codes, or one already seen) and a new one N. After 400 records it writes C and stops
+PIPE_ENV='__svar_u=$_; __svar_po=${SVAR_PIPE_OUT-}; __svar_ub=${SVAR_USER_BASH_ENV-}; __svar_pw=${SVAR_PIPE_WATCH-}
+unset BASH_ENV SVAR_PIPE_OUT SVAR_USER_BASH_ENV SVAR_PIPE_WATCH
 svar_path() { if command -v cygpath >/dev/null 2>&1; then LC_ALL=C.UTF-8 cygpath -m -- "$1"; else printf "%s\n" "$1"; fi; }
 svar_native() { ( unset MSYS_NO_PATHCONV; exec "$@" ); }
 [[ -n $__svar_po ]] && trap '\''__svar_ps=("${PIPESTATUS[@]}" "$?"); { printf "%s\n" "${__svar_ps[*]}"; declare -F; alias -p; } >"$__svar_po" 2>/dev/null'\'' EXIT
 if [[ -n $__svar_ub ]]; then trap '\''__svar_u=$_'\'' RETURN; : "$__svar_u"; . "$__svar_ub"
   [[ $(trap -p RETURN) == "trap -- '\''__svar_u=\$_'\'' RETURN" ]] && trap - RETURN; fi
+if [[ -n $__svar_po && -n $__svar_pw ]]; then
+__svar_pd() {
+  local p=("${PIPESTATUS[@]}"); local n=${#p[@]} k b=0 IFS=" " s
+  if [[ -z ${__svar_pn-} ]]; then __svar_pn=1 __svar_pz=0 __svar_pl= __svar_pc=(); return 0; fi
+  __svar_u=$1
+  if ((n > 1)); then
+    s="${p[*]}"
+    for ((k = 0; k < n - 1; k++)); do if ((p[k] != 0 && p[k] != 141)); then b=1; fi; done
+    if ((b && __svar_pz <= 400)); then
+      if [[ $s == "$__svar_pl" ]]; then k=A; else k=N; fi
+      if ((__svar_pz == 400)); then printf "C\037\036" >>"$__svar_po.log" 2>/dev/null || :
+      else { printf "%s\037" "$k" "$s" "${__svar_pc[@]: -$n}"; printf "\036"; } >>"$__svar_po.log" 2>/dev/null || :; fi
+      __svar_pz=$((__svar_pz + 1))
+    fi
+    __svar_pl=$s
+  else __svar_pl=; fi
+  __svar_pc+=("$2")
+  if ((${#__svar_pc[@]} > 64)); then __svar_pc=("${__svar_pc[@]: -32}"); fi
+  return 0
+}
+trap '\''__svar_pd "$_" "$BASH_COMMAND"; : "$__svar_u"'\'' DEBUG
+fi
 : "$__svar_u"'
+# pipe_watched 行の名 台本 — 見張りの罠を置く行か。| が無い行・成功の条件を書いた行・自分で罠や PIPESTATUS を扱う台本・
+# -x と -T の台本（罠の命令が標準エラーに出る・関数の中まで入る）には置かない。@verify と @serve の確かめにも置かない
+# pipe_watched NAME TEXT — whether to set the watch: not without a |, not on lines with a success condition, not when the
+# script handles DEBUG or PIPESTATUS itself or uses set -x / -T, and not on @verify or @serve checks
+pipe_watched() {
+  local i=${IDX[${1%%\[*}]-}
+  [[ -n $i && $2 == *'|'* ]] || return 1
+  [[ -n ${EXPR[i]}${REJ[i]}${VKIND[i]} ]] && return 1
+  [[ $2 == *DEBUG* || $2 == *PIPESTATUS* || $2 == *xtrace* || $2 == *functrace* || $2 == *extdebug* ]] && return 1
+  [[ $2 =~ (^|[^[:alnum:]_])set[[:blank:]]+-[[:alnum:]]*[xT] ]] && return 1
+  return 0
+}
 # pipe_left 行 置き場の頭 — 終了 0 の sh の行で、最後に走った | の左のどれかが 0 以外（SIGPIPE の 141 は除く）で
 # 終わっていたら、ok と言わずに unknown にする（0.16.0）。通らなかったのか grep の 0 件なのかは分からないので err にはしない。
 # 成功の条件（@strict・@expect・@reject・@verify）を書いた行は、書いた条件で判じる
@@ -1687,7 +1744,7 @@ pipe_words() {
 # pipe_name TEXT — the command name of one pipeline element in PNM (empty if unreadable); its arguments in PNA
 pipe_name() {
   local k=0 w
-  PNM='' PNA=()
+  PNM='' PNA=() PNSU=0
   pipe_words "$1"
   while ((k < ${#PW[@]})); do
     w=${PW[k]}
@@ -1703,11 +1760,25 @@ pipe_name() {
       -*) return 0 ;;
     esac
     if [[ $w =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then ((k++)); continue; fi
-    w=${w##*/}; w=${w%.exe}; w=${w#[({]}; w=${w%)}
+    w=${w#[({]}; w=${w%)}
+    # 0.24.6: 道つきの名は、道具の置き場の物だけを短い名で読む。script/test は自分の台本で、組み込みの test ではない（issue #8）。
+    # 置き場の分からない絶対の道（~/.cargo/bin/rg など）は、道具とも台本とも決めない
+    # 0.24.6: a name with a path is shortened only in a system tool directory. script/test is the project's own script, not
+    # the builtin test (issue #8). An absolute path elsewhere (~/.cargo/bin/rg) may be either, so it is not named
+    if [[ $w == */* ]]; then
+      case ${w%/*} in
+        /bin|/sbin|/usr/bin|/usr/sbin|/usr/local/bin|/usr/local/sbin|/opt/homebrew/bin|/mingw64/bin|/ucrt64/bin|*/Git/bin|*/Git/usr/bin|*/Git/mingw64/bin) w=${w##*/} ;;
+        /*|[A-Za-z]:/*) local b=${w##*/}; b=${b%.exe}; if pipe_answers "$b" || pipe_partial "$b" || [[ $b == git ]]; then return 0; fi ;;
+      esac
+    fi
+    w=${w%.exe}
     case $w in
       env|sudo|stdbuf|nice)
+        # sudo の -n は値を取らない / sudo's -n takes no value
+        local pre=$w; [[ $w == sudo ]] && PNSU=1
         ((k++))
         while ((k < ${#PW[@]})); do
+          [[ $pre == sudo && ${PW[k]} == -n ]] && { ((k++)); continue; }
           case ${PW[k]} in -n|-u|-g|-C) ((k += 2)) ;; -*) ((k++)) ;; *) [[ ${PW[k]} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || break; ((k++)) ;; esac
         done
         continue ;;
@@ -1730,6 +1801,7 @@ pipe_name() {
 pipe_seq_flush() {
   if ((${#el[@]})); then
     el+=("$cur"); ((multi += 1))
+    ((PLIST)) && pipe_list_add "${el[@]}"
     ((multi == 1)) && found=("${el[@]}")
   fi
   el=() cur=''
@@ -1791,6 +1863,7 @@ pipe_seq() {
           '}') [[ $st == V ]] && unset 'stack[-1]' ;;
           '(') [[ $st == P ]] && stack+=(P) ;;
           ')') [[ $st == P ]] && unset 'stack[-1]' ;;
+          '|') if [[ $n2 == '|' ]]; then cur+='||'; ((k++)); continue; fi; [[ $st == P ]] && PHID=1 ;;
           ']') if [[ $st == K && $n2 == ']' ]]; then unset 'stack[-1]'; cur+=']]'; ((k++)); continue; fi ;;
         esac
         cur+=$c; continue ;;
@@ -1843,6 +1916,7 @@ pipe_seq() {
         else [[ $n2 == '&' ]] && ((k++)); el+=("$cur"); cur=''; fi ;;
       '&')
         if [[ $n2 == '>' ]]; then cur+=$c; continue; fi
+        [[ $n2 != '&' ]] && ((${#el[@]})) && PHID=1   # 裏で走る並びの終了は見えない / a background pipeline is not seen
         pipe_seq_flush; [[ $n2 == '&' ]] && ((k++)) ;;
       ';'|$'\n')
         if [[ $c == $'\n' ]]; then
@@ -1873,6 +1947,7 @@ pipe_seq() {
   # 引用・( )・ヒアドキュメントが閉じないまま終わった台本は読まない / unterminated quotes, ( ) or here-documents: not read
   ((${#stack[@]} == 0 && ${#hd[@]} == 0)) || return 1
   pipe_seq_flush
+  ((PLIST)) && return 0
   ((multi == 1 && ${#found[@]} == want)) || return 1
   PSEQ=("${found[@]}")
 }
@@ -1908,9 +1983,112 @@ pipe_closes() {
 # pipe_shadowed NAME TRAPFILE — whether NAME was a function or an alias at exit (lines from declare -F and alias -p)
 pipe_shadowed() {
   local l
+  # 終了の罠の記録が無い（台本が EXIT の罠を置き換えた）なら、名の主は分からない / no exit record: the name's owner is unknown
+  [[ -f $2 ]] || return 0
   while IFS= read -r l; do
     [[ $l == "declare -f"*" $1" || $l == "alias $1="* ]] && return 0
   done <"$2"
+  return 1
+}
+# pipe_list 字 — 台本の一番外の並びを全部、PALL に（命令の字を \037 でつなぎ、空白を抜いた形）。罠から見えない | があれば PHID=1
+# （( ) や $( ) の中・裏で走る並び・関数の中・パイプにつながれた while や { } の中は、ほかの殻で走る）。読めない台本は 1
+# pipe_list TEXT — every top-level pipeline in PALL (command texts joined with \037, blanks removed). PHID=1 when some |
+# cannot be seen by the trap: inside ( ) or $( ), in the background, in a function, or in a loop or { } that is itself
+# part of a pipeline. Returns 1 if the script cannot be read
+PLIST=0 PGIVEN=0 PHID=0 PNSU=0 PFAILMSG=rt_pipe_left_failed PALL=()
+pipe_list() {
+  local PLIST=1
+  PALL=() PHID=0
+  [[ $1 =~ \([[:blank:]]*\)|(^|[[:space:]\;])function[[:blank:]] ]] && PHID=1
+  pipe_seq "$1" 0
+}
+pipe_list_add() {
+  local e j='' first=1 w
+  for e in "$@"; do
+    w=${e#"${e%%[!$' \t\n']*}"}; w=${w%%[$' \t\n;']*}
+    case $w in
+      done|fi|esac|'}') PHID=1 ;;
+      while|until|for|select|if|case|'{') ((first)) || PHID=1 ;;
+    esac
+    first=0
+    pipe_norm "$e"; j+=${j:+$'\037'}$PNORM
+  done
+  PALL+=("$j")
+}
+# pipe_norm 字 — 空白を抜き、bash が書き直す >&2 の形をそろえる / drop blanks, and undo Bash's spelling of >&2
+# ヒアドキュメントは << から後ろを外す（罠の字には中身まで入っている） / a here-document is cut at << (the trap's text has its body)
+pipe_norm() {
+  PNORM=$1
+  [[ $PNORM == *'<<'* && $PNORM != *'<<<'* ]] && PNORM=${PNORM%%<<*}
+  PNORM=${PNORM//[$' \t\n']/}; PNORM=${PNORM//'1>&'/'>&'}   # 引用しないと、bash 5.2 からは & が当たった字になる / unquoted, & is the match since 5.2
+}
+# pipe_logged 行 置き場の頭 — 見張りの罠が残した並びを、最後の | と同じ決まりで判じる（0.24.6）。控えた命令の字が台本の並びと
+# 合った時だけ名を使う（{ } や while が並びの一つになっていると、罠の控えがずれる）。合わない N は名を読めない左、合わない A は
+# 見終えた並びの残り。最後の | の名が読めずに unknown だった行も、ここで全部の名が読めれば ok か err になる
+# pipe_logged LINE PREFIX — judges the pipelines the watch recorded by the rules of the last | (0.24.6). A name is used only
+# when the recorded command texts match a pipeline of the script (a { } or while inside a pipeline shifts the record). An
+# unmatched N is an unreadable left; an unmatched A is a leftover. A line left unknown by its last | is settled here when
+# every name can be read
+pipe_logged() {
+  local i=$1 P=$2 rec j x st=$JST why=$JREASON left='' tail='' pend='' last=0 ps f
+  local -A seen=()
+  [[ ${KIND[i]} == sh && -s $P.pipe.log ]] || return 0
+  pipe_list "$(<"$P.cmd")" || PALL=()
+  while IFS= read -r -d $'\036' rec; do
+    last=0
+    [[ -n $pend && ",$left," != *",$pend,"* ]] && left+=${left:+,}$pend
+    pend=''
+    [[ $rec == C* ]] && continue
+    x=${seen[$rec]-}
+    if [[ -z $x ]]; then
+      f=() j=$rec
+      while [[ $j == *$'\037'* ]]; do f+=("${j%%$'\037'*}"); j=${j#*$'\037'}; done
+      IFS=' ' read -r -a ps <<<"${f[1]}"
+      x=none
+      if pipe_match "${#ps[@]}" "${f[@]:2}"; then
+        local PGIVEN=1 PFAILMSG=rt_pipe_any_failed PSEQ=("${f[@]:2}")
+        JST=ok JREASON=''
+        if pipe_known "$i" "$P" "${ps[@]}" 0; then x=known; [[ $JST == err ]] && { rm -f -- "$P.pipeleft"; return 0; }
+        else x=dark; fi
+      elif [[ ${f[0]} == N ]]; then x=dark; fi
+      seen[$rec]=$x
+    fi
+    tail=${rec#?$'\037'}; tail=${tail%%$'\037'*}
+    if [[ $x == dark ]]; then
+      IFS=' ' read -r -a ps <<<"$tail"
+      for ((j = 0; j < ${#ps[@]} - 1; j++)); do [[ ${ps[j]} == 0 || ${ps[j]} == 141 ]] || pend+=${pend:+,}${ps[j]}; done
+    fi
+    [[ $x == known ]] && last=1
+  done <"$P.pipe.log"
+  JST=$st JREASON=$why
+  if [[ -n $pend ]]; then
+    # 最後の並びは pipe_left がもう判じて ok と言った。控えの字が合わなくても、そちらを取る
+    # pipe_left has already judged the last pipeline and called it ok; that stands even if the recorded text did not match
+    x=''; [[ -s $P.pipe ]] && { IFS= read -r x <"$P.pipe" || true; }
+    [[ $st == ok && -n $x && ${x% *} == "$tail" ]] || left+=${left:+,}$pend
+  fi
+  if [[ -n $left ]]; then
+    [[ $st == ok ]] || return 0
+    msg rt_pipe_any_left "$left"; JST=unknown JREASON=$MSG
+    printf '%s' "$left" >"$P.pipeleft"
+  elif [[ $st == unknown && -f $P.pipeleft ]] && ((last)); then
+    # 最後に控えた並びが、終了の罠の読んだ最後の | と同じなら、その名が読めたことになる
+    # the last record is the pipeline the EXIT trap read, so its name has been read after all
+    IFS= read -r x <"$P.pipe" || true
+    if [[ ${x% *} == "$tail" ]]; then rm -f -- "$P.pipeleft"; JST=ok JREASON=''; fi
+  fi
+  return 0
+}
+# pipe_match 個数 命令… — 控えた命令の字が、台本の並びのどれかと合うか。頭は do や then や ( の後ろのことがあるので、終わりで合わせる
+# pipe_match COUNT TEXT... — do the recorded texts match a pipeline of the script? The first may follow do, then or a pattern
+pipe_match() {
+  local n=$1 e j='' s; shift
+  (($# == n)) || return 1
+  for e in "$@"; do pipe_norm "$e"; j+=${j:+$'\037'}$PNORM; done
+  for e in "${PALL[@]}"; do
+    s=${e//[!$'\037']/}
+    ((${#s} == n - 1)) && [[ $e == *"$j" ]] && return 0
+  done
   return 1
 }
 # pipe_known 行 置き場の頭 ps… — 本体の読み（0.23.0）。左の命令の名が全部読めて、決まりで判じられれば JST を決めて 0
@@ -1918,7 +2096,7 @@ pipe_shadowed() {
 pipe_known() {
   local i=$1 P=$2; shift 2
   local ps=("$@") n=$(($# - 1)) k s fail='' ans='' bp=0 j
-  pipe_seq "${ARG[i]}"$'\n'"${BODY[i]}" "$n" || return 1
+  ((PGIVEN)) || pipe_seq "${ARG[i]}"$'\n'"${BODY[i]}" "$n" || return 1
   # 右が先に読むのをやめた時、Python・Node は SIGPIPE ではなく Broken pipe を書いて終わる
   # Python and Node report a closed reader as Broken pipe instead of dying by SIGPIPE
   [[ -s $P.err ]] && grep -Eq 'Broken pipe|BrokenPipeError|EPIPE' "$P.err" && bp=1
@@ -1936,6 +2114,9 @@ pipe_known() {
     # a name that was a function or an alias at exit does not follow the command's contract
     pipe_shadowed "${PNM%% *}" "$P.pipe" && return 1
     if pipe_answers "$PNM"; then
+      # 0.24.6: sudo の終了 1 は、sudo が命令を起こせなかった時にも出る。後ろの命令の答えとは読まない（issue #8）
+      # 0.24.6: sudo also exits 1 when it could not run the command, so its 1 is not read as the command's answer (issue #8)
+      ((PNSU)) && [[ $s == 1 ]] && return 1
       msg rt_pipe_left_named "$PNM" "$s"
       if [[ $s == 1 ]]; then ans+=${ans:+, }$MSG; else fail+=${fail:+, }$MSG; fi
       continue
@@ -1947,7 +2128,7 @@ pipe_known() {
     pipe_name "${PSEQ[k]}"
     msg rt_pipe_left_named "$PNM" "$s"; fail+=${fail:+, }$MSG
   done
-  if [[ -n $fail ]]; then msg rt_pipe_left_failed "$fail"; JST=err JREASON=$MSG; return 0; fi
+  if [[ -n $fail ]]; then msg "$PFAILMSG" "$fail"; JST=err JREASON=$MSG; return 0; fi
   if [[ -n $ans ]]; then msg rt_pipe_left_answered "$ans"; JREASON=$MSG; fi
   return 0
 }
@@ -1988,6 +2169,7 @@ judge() {
   if [[ $rc == 0 ]]; then
     judge_output "$i" "$P"
     [[ $JST == ok ]] && pipe_left "$i" "$P"
+    [[ $JST != err ]] && pipe_logged "$i" "$P"
   elif [[ -n ${TMO[i]} ]] && timeout_uncertain "$P" "$rc"; then
     msg rt_timeout; JST=unknown JREASON=$MSG
   else
@@ -2533,10 +2715,15 @@ piped_shape() {
   ((STRICT[i])) && return 1
   [[ -n ${EXPR[i]}${REJ[i]}${VKIND[i]} ]] && return 1
   t=${ARG[i]}$'\n'${BODY[i]}
+  # 0.24.6: 後ろに ; ) & | が付いた `| cat; …` も数える / a following ; ) & or | also ends the command name
   # 0.16.0: 行の末の改行も区切りに数える（0.15.0 は $ が文字列の末にしか当たらず、行の末の `| cat` を見落とした）
-  [[ $t =~ (^|[^|])\|[[:blank:]]*(tail|head|wc|sort|uniq|cut|tr|tee|cat|sed|awk|grep|column|xargs)([[:space:]]|$) ]] || return 1
+  [[ $t =~ (^|[^|])\|[[:blank:]]*(tail|head|wc|sort|uniq|cut|tr|tee|cat|sed|awk|grep|column|xargs)([[:space:]\;\)\&\|]|$) ]] || return 1
   # 0.16.0: 台本の | が全部、罠で読めた最後の | の並びに入っていれば、左は見た（pipe_left が判じた）
   # 0.16.0: if every | in the text belongs to the last pipeline the trap read, the left side was observed
+  # 0.24.6: 見張りの罠を置いた行で、罠から見えない | が無ければ、どの左も見た / with the watch and no hidden |, every left was seen
+  if [[ ${KIND[i]} == sh && -f $W/$i.pipe.log ]] && pipe_list "$(<"$W/$i.cmd")" && ((!PHID)); then
+    [[ $(<"$W/$i.pipe.log") == *$'\036'C* ]] || return 1
+  fi
   if [[ ${KIND[i]} == sh && -s $W/$i.pipe ]]; then
     local ps=()
     read -r -a ps <"$W/$i.pipe" || true
