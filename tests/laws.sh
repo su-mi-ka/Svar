@@ -130,6 +130,25 @@ E
 run 0
 for n in a b c d e f; do is "$n" ok; done
 has '"done":["a","b","c","d","e","f"]'
+# ヒアドキュメントの中身は字のまま: 中の引用符は引用を開かず、中の & は命令を終えない（0.25.0 で足した。
+# 上の d は、区切り語を控えない読み方でも同じ答えになる形で、見張りになっていなかった）
+# A heredoc body is text: a quote inside it opens nothing and an & inside it ends no command
+cat >case.svar <<'E'
+As t, plz.
+hq = sh <<'END'
+cat <<EOF | grep nothing | sort
+it's a | b
+EOF
+END
+ha = sh <<'END'
+cat <<EOF | grep nothing | sort
+a | b &
+EOF
+END
+E
+run 0
+is hq ok; is ha ok
+has '"done":["hq","ha"]'
 # A continuation joins the two halves of a command name. Parameter expansion and
 # file-descriptor redirections have their own operators, outside the pipeline grammar.
 cat >case.svar <<'E'

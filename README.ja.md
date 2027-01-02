@@ -1,4 +1,4 @@
-# Svar 0.24.6 — 人もAIも書くほど加速するシェル言語・仕様書
+# Svar 0.25.0 — 人もAIも書くほど加速するシェル言語・仕様書
 
 **AI × 人間**  
 人もAIも、書くほど加速するシェル言語。  
@@ -33,22 +33,71 @@ Bash が返すのは `tail` の終了コードなので、`0` を読んだ AI �
 ```bash
 cat > first.svar <<'E'
 As Agent, plz.
-test = sh("bash check.sh | tail -n 1")
 lint = sh("echo lint clean")
+test = sh("bash check.sh | tail -n 1")
 ship = test?.sh("echo shipped > release.txt")
 E
 bash /path/to/Svar/bin/svar --brief --lang en first.svar; echo "exit: $?"
 ```
 
 ```text
-{"line":2,"name":"test","state":"err","code":0,"out":"12 tests, 1 failed","err":"","attempts":1,"note":"On the left of the last |, bash (exit 1) did not pass"}
 {"name":"lint","state":"ok","out":"lint clean"}
+{"line":3,"name":"test","state":"err","code":0,"out":"12 tests, 1 failed","err":"","attempts":1,"note":"On the left of the last |, bash (exit 1) did not pass"}
 {"line":4,"name":"ship","state":"skipped","code":null,"out":"","err":"","attempts":0,"note":"receiver \"test\" was not ok (?.)"}
 {"reply":{"text":"Completed: lint\nDid not pass: test\nSkipped: ship"},"summary":{"state":"err","actor":"Agent","work":"/tmp/svar.X5DaWw","said":{"done":["lint"],"failed":["test"],"skipped":["ship"]}}}
 exit: 1
 ```
 
 `test` が `err` なので `ship` は起きず、`release.txt` もできません。`lint` は `test` を読まないので、一緒に走っています。最後の一行は、AI がそのまま言える返事です。`--lang ja` で日本語になります。
+
+## 直して、続きから
+
+上の最後の一行は、`summary.work` に置き場を返しています。これが途中の走りです。記術も、通った行の結果も、そこに残っています。検査を直したら、置き場をそのまま svar に渡します。
+
+```bash
+printf '%s\n' 'echo "12 tests, 0 failed"' > check.sh
+bash /path/to/Svar/bin/svar --brief --lang en /tmp/svar.X5DaWw; echo "exit: $?"
+```
+
+```text
+{"name":"lint","state":"ok","out":"lint clean","reused":true}
+{"name":"test","state":"ok","out":"12 tests, 0 failed"}
+{"name":"ship","state":"ok"}
+{"reply":{"text":"Completed: test, ship\nReused without rerunning: lint"},"summary":{"state":"ok","actor":"Agent","work":"/tmp/svar.UJOyxG","again":"/tmp/svar.X5DaWw","said":{"done":["test","ship"],"kept":["lint"]}}}
+exit: 0
+```
+
+`lint` は走らせ直していません。通らなかった `test` が走り、それを待っていた `ship` が初めて走ります。記術の文そのものを直したい時は、その文だけを書いて `--with` で添えます。
+
+```bash
+printf '%s\n' 'ship = test?.sh("echo shipped twice > release.txt")' > fix.svar
+bash /path/to/Svar/bin/svar --brief --lang en --with fix.svar /tmp/svar.UJOyxG; echo "exit: $?"
+```
+
+```text
+{"name":"lint","state":"ok","out":"lint clean","reused":true}
+{"name":"test","state":"ok","out":"12 tests, 0 failed","reused":true}
+{"name":"ship","state":"ok"}
+{"reply":{"text":"Completed: ship\nReused without rerunning: lint, test"},"summary":{"state":"ok","actor":"Agent","work":"/tmp/svar.SCxV6b","again":"/tmp/svar.UJOyxG","said":{"done":["ship"],"kept":["lint","test"]}}}
+exit: 0
+```
+
+名前の合う文だけが置き換わり、新しい名前の文は末尾に足されます。記術を丸ごと書き直す必要はありません。直した走りも置き場を返すので、直しは重ねられます。途中で止められた走り（時間切れなど）も、最後の一行で置き場を返します（9.1節）。
+
+## 覚えるのは三つ
+
+1. 最初の文に `As 名前, plz.` と書く。それ以外は Bash のまま書けます。
+2. `名前 = sh("…")` と名前を付けた行は、互いを待たずに並んで走ります。前の行の結果が要る行は `{名前.out}` と書けば、その行を待ちます。
+3. Bash の `;`・`&&`・`||`・`|` は、名前を付けた行では次の形です。
+
+| Bash | Svar | 走る時 |
+|---|---|---|
+| `a; b` | `b = a.sh("…")` | `a` が終わったら（通らなくても） |
+| `a && b` | `b = a?.sh("…")` | `a` が通った時だけ |
+| `a \|\| b` | `b = a!.sh("…")` | `a` が通らなかった時だけ |
+| `a \| b` | `b = a \| sh("…")` | `a` の出力を標準入力に受けて |
+
+印（`@timeout`・`@expect` など）は、要る時に5節の表から引けば足ります。間違えても、走りは途中を返します。直す文だけを添えて、続きから走らせられます。
 
 ## 動かすのに要る物と資料
 
@@ -188,6 +237,8 @@ bash bin/svar --brief examples/superset.svar
 bash bin/svar --as me build.sh arg1 arg2
 bash bin/svar --as me -s < command.sh
 bash bin/svar --again /tmp/svar.XXXXXX script.svar
+bash bin/svar /tmp/svar.XXXXXX
+bash bin/svar --with fix.svar /tmp/svar.XXXXXX
 bash bin/svar examples/expand.svar
 bash bin/svar --help
 bash bin/svar --version
@@ -545,6 +596,22 @@ END
 
 `--again` に空の値（`--again ""`）を渡すと、新しい走りとして始めずに、何も走らせずに終了2で止めます（0.24.1・イシュー #1）。空の値は付けなかったのと見分けがつかないので、続きの置き場を空の変数から渡した時に、前に済んだ外へ効く行を黙って二度走らせていました。`--in ""`・`--as ""` も同じく止めます。環境変数 `SVAR_AS`・`SVAR_IN` は今までどおり、空なら無いのと同じに扱います。
 
+### 9.1 置き場を渡す・直す文だけを添える（0.25.0）
+
+置き場（`summary.work`）は、途中の走りそのものです。0.25.0 から、読んだ記術と、走らせ方（名乗り・`--in`・記術の引数・起こした場所・`--auto` か）も残します。記術の位置に置き場を渡すと、残した記術で続きから走ります。
+
+- `svar 置き場` は、残した記術を `--again 置き場` で走らせるのと同じです。上の表の決まりで、通った行は走らせ直しません。どこから打っても、前の走りを起こした場所で走ります。名乗り・`--in`・引数は前の走りの物で、渡せば渡した物を使います。
+- `svar --with 直し 置き場` は、残した記術の文を置き換えてから、続きを走らせます。直しには名前つきの文だけを書きます（名乗りの行は要りません）。名前の合う文は、印だけの行からヒアドキュメントの終わりまで丸ごと置き換わり、新しい名前の文は末尾に足されます。`--with -` で標準入力から読みます。
+- `--with` に書いた文は、字が前と同じでも必ず走ります。前に `ok` だった行をもう一度走らせたい時は、その文をそのまま書きます。
+- 直した走りは、組んだ後の記術を自分の置き場に残します。直しは重ねられます。
+- 直しに素の Bash の行があれば、一行も走らせずに終了2で止まります（どの文を直すのかを名指せないためです）。Bash の塊を直す時は、記術を直して `--again` を使います。直しの中の誤りは、直しの行番号で返ります。名乗りの行が無い素の Bash の台本の走りには `--with` を使えません（`svar 置き場` で走り直すことはできます）。
+- `--plan --with 直し 置き場` は、直した後の計画を、何も走らせずに読みます。
+- 止められた svar（TERM・INT・HUP）も、最後の一行で置き場を返します（`"interrupted":true`・状態は `unknown`・終了コードは今までどおり 143・130・129）。その前に、終わっていてまだ出していなかった行の声を出します。止められた時に走っていた行は、名前を返事と `summary.running` に並べます（組 `@tx` が決まる前の行の声は出しません。控えた write はまだ書いていないためです）。終わっていた行の結果は置き場に残っているので、渡せば続きから走ります。止められた時に走っていた行は結果を残していないので、続きではふつうに走ります。外へ効く行がもう一度走ると困る時は、`@verify` か、走らせる前の確かめを書いてください。いきなり KILL された svar は何も返せません。
+
+直した行より下に書いた、外へ効きうる行は、上の表の二行目の決まりで「前の結果のまま（まだ正しいかは分からない）」になります。互いに関係の無い行は、直しうる行より上に書くか、`@after()` を付けておくと、そのまま使い回します。
+
+記術が読めずに終了2で止まった時は、走りが始まっていないので置き場がありません。その時は記術を直して、もう一度渡します。
+
 ## 10. 状態と出力
 
 | 状態 | 意味 |
@@ -679,6 +746,8 @@ bash tests/mutate.sh
 
 他のコピーは `SVAR=/path/to/bin/svar` で試せます。Windowsでは本物のPowerShell・Python・NodeからMSYSへ渡す検査もあります。飛ばした検査と理由は結果に出ます。過去版の測定条件も参照できます。[過去版の検証記録](docs/VALIDATION.md)
 
+**0.25.0の測定**　主検査はWindows Git Bashが533件合格・5件対象外、WSLが472件合格・0件対象外です。新しい25件は両方で合格し、そのうち21件は0.24.6では通りません。法則と各言語の検査はWindowsが33件・87件、WSLが33件・90件合格です。新しい壊した写し20件は、両方の環境で全部検出しました。全部の変異の検査はWSLで回し直し、赤270件・この環境で緑が正しく飛ばした物15件・緑0件でした。一度目に回した時は `law_pipe_heredoc` が緑で残り、0.24.6の本体でも同じでした（0.24.4から0.24.6では、全部の変異を回し直していません）。法則の検査に一つ足して、両方の環境で赤になるのを確かめています。Windowsでは全部の変異の検査を回し直していません。
+
 **0.24.6の測定**　WSLの主検査が447件合格・0件対象外です。Windows Git Bashは新しい17件が合格で（0.24.5 では16件が通りません）、主検査の残りは回していません。新しい壊した写し10件と、`|` を読む所の前からの18件を、WSLで検出しました。
 
 **0.24.5の測定**　WSLの主検査が430件合格・0件対象外です。Windows Git Bashは新しい11件が合格で、主検査の残りは回していません。新しい壊した写し4件と、字が動いた前からの4件は、両方の環境で検出しました。
@@ -744,6 +813,8 @@ berylxから受け取ったのは、組み立てと実行を分け、依存と�
 0.24.3では、イシュー #2〜#6 に書かれた五つの穴を直しました。(1) `--again` で書き直さなかった `write` にも、`@expect`・`@reject` を今回も通します。前は出力の検査を飛ばしたので、通らなかった write が `ok` になり、後ろの `?.` が動いていました。(2) 標準エラーの `Broken pipe` の字が免じるのは、読み手に閉じられた書き手の終わり方（1・101・120）だけにしました。前は無関係な字で、終了7の左まで `ok` になっていました。(3) `grep` と `cmp` が無ければ、記術を読む前に終了2で止め、JSON に欠けた名前（`"missing"`）を残します。走っている間に grep が終了2以上で終わった時は `unknown`、cmp が比べられなかった時は外へ二度効かせず、前の結果のまま `unknown` にします。前は「当たらない」「違う」と同じに読み、`@reject` が通り、外へ効く行が二度走っていました。(4) `--again` で、組（`@tx`）の確定を待つ上の行がこの行かその後ろの行を待つ時は、その上の行を待ちません。前は待ちが輪になり、始まっていない二行が「結果を残さずに終わった」で `err` になっていました。始まらなかった行は、今は「始まらなかった」と言います。(5) 単独の行の `@undo` と `@after()` を印として読み、次の文に付けます。前は素の Bash の行になっていました。
 
 0.24.5では、`=` のすぐ後に書いた印を印として読みます。前は `名 = @strict sh(…)` の行が丸ごと素の Bash になり、「名: command not found」（終了127）で終わって、ほかの行はそのまま走っていました。そこで書き間違えた印は一行も走らせずに断り、文の終わりの印は書く所を言って断ります。
+
+0.25.0では、走りの返り値を、途中の走りそのものにしました。きっかけは、別の Claude の分析（「`.` は通らなくても次を走らせる」「覚える規則が多い」）を読んだ作者の言葉です。「危ない物を走らせないじゃなくて 処理途中が返り値になれば丸々書き直さなくてもfixして走り直せる仕様に出来る」。走りは読んだ記術を置き場に残し、置き場を記術の位置に渡せば続きから走ります。`--with` は直す文だけを書いた記術で、名前の合う文を置き換えます。止められた svar も、終わっていた行の声と、走っていた行の名前と、置き場を返します（9.1節）。入口には「覚えるのは三つ」を置きました。Bash の `;`・`&&`・`||`・`|` が、名前を付けた行では `.`・`?.`・`!.`・`|` になります。
 
 0.24.6では、別の Claude がこのリポジトリを動かして報告した三件（issue #7・#8・#9）を直します。検査のパイプの後ろに命令が一つあると、検査が通らなくても行が `ok` になり、`?.` が通っていました。途中の | も、最後の | と同じ決まりで判じます。`false | cat; true` のように書いた行も `err` になります。わざと無視する時は `@expect` か `@reject` で成功の条件を書きます。`script/test | tail` は組み込みの `test` の答えと、`sudo grep … | tail` の sudo 自身の終了 1 は `grep` の答えと読まれていました。`--fix` は `|` と `|*` にも `?|` と `?|*` を勧めます。
 

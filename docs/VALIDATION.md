@@ -1,3 +1,23 @@
+# Svar 0.25.0 validation
+
+A run returns itself. Measured on 2027-01-03. `bin/svar` SHA-256 `d498a5fe1b2bf824d4d3e5d2feabd9a96550d6238eed22ca2626a7f6993bd661`.
+
+- The work directory (`summary.work`) keeps the script that was read and how the run was started (actor, `--in`, script arguments, starting directory, `--auto`). `svar WORK` resumes the run from it. `svar --with FIX WORK` first replaces statements by name (a new name is appended) and runs the rest; a statement given through `--with` always runs, and the composed script is kept in the new work directory, so fixes stack.
+- A stopped Svar (TERM, INT, HUP) prints the voices of the lines that had finished and were not printed yet, names the lines that were running (in the reply and in `summary.running`), and returns its work directory in a last record with `"interrupted":true`. A member of a `@tx` group that was not settled is not voiced: its held write is not written yet.
+- `tests/laws.sh` has one more run: a heredoc body with a quote, and one with an `&`. The mutation `law_pipe_heredoc` (the pipeline reader forgets heredoc delimiters) survived the first pass of this release, and survives on 0.24.6 as well: the body the law used (`a | b`) reads the same either way. 0.24.4 to 0.24.6 did not rerun the whole inventory, so this was not seen.
+- README: the thirty-second example goes on ("Fix it, and go on"), and "Three things to remember" maps Bash's `;`, `&&`, `||` and `|` to `.`, `?.`, `!.` and `|`. In that example `lint` is now written above `test`, so that the resumed run reuses it (see the fourth known limit).
+- `docs/TOOL.md`: the FIO tool takes `again` alone and `fix`, and at its time limit asks Svar to stop before it stops the process tree.
+
+What was run, all on the final `bin/svar`:
+
+- WSL Bash 5.3.9: `tests/test.sh` 472 passed, 0 did not pass, 0 skipped (0.24.6: 447); `tests/nopython.sh` 466 passed, 6 skipped; compat 88; l4-io 49; l4-resume 104; l4-text 8; laws 33 runs; langs 90 checks; `fix.sh`, `ascii.sh`, `messages.sh` and `service-cleanup.sh` passed.
+- Windows Git Bash 5.3.15: `tests/test.sh` 533 passed, 0 did not pass, 5 skipped; `tests/nopython.sh` 508 passed, 30 skipped; compat 88; l4-io 41 (2 skipped); l4-resume 104; l4-text 8; laws 33 runs; langs 87 checks; `fix.sh`, `ascii.sh`, `messages.sh` and `service-cleanup.sh` passed. The five skips are the ones of 0.24.3.
+- The 25 new checks are `resume_*`, `with_*` and `stopped_*` in `tests/test.sh`. Against 0.24.6, 21 of them do not pass on WSL; the other four are refusals that 0.24.6 also makes, for another reason.
+- New mutations (20): `rv_no_script`, `rv_fresh_run`, `rv_in_lost`, `rv_cwd_lost`, `rv_args_lost`, `rv_with_ignored`, `rv_with_marks_left`, `rv_with_body_left`, `rv_with_bash_ok`, `rv_with_seam_open`, `rv_with_twice_ok`, `rv_with_plain_ok`, `rv_line_from_cat`, `rv_with_must_run`, `rv_stopped_silent`, `rv_stopped_noise`, `rv_stopped_no_voices`, `rv_stopped_tx_voice`, `rv_stopped_no_running`, `rv_stopped_twice`. All 20 are red on WSL and on Windows; `law_pipe_heredoc` is red on both as well.
+- The whole inventory of mutations on WSL: 270 red, 15 skipped (green is correct on that host), 0 green.
+- Not run for this release: the whole inventory of mutations on Windows; `tests/hello-sudo.sh` (it needs a real password).
+- Known limits. (1) A script that is refused before anything runs (exit 2) has no work directory; the script is fixed and passed again as a whole. (2) `--with` cannot replace a plain Bash block, which has no name. (3) A line that was running when Svar was stopped left no result and runs again on resume. (4) Under `--again`, and so on resume, a line written below one that ran again and may have side effects keeps its earlier result as `unknown`, also when the two are unrelated: the rule of 0.11.0 reads the written order, not the waits. Writing unrelated lines above, or marking them `@after()`, avoids it. (5) A Svar that is killed outright (KILL) returns nothing.
+
 # Svar 0.24.6 validation
 
 Three fixes, from issues #7 to #9. Measured on 2026-12-31. `bin/svar` SHA-256 `f503f1c1b7c79de0fa7a126acffa4a4912d4e7832e03004a91322fa191b85577`.

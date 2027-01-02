@@ -1410,6 +1410,105 @@ OUT=$(env -u LC_ALL -u LC_MESSAGES -u SVAR_LANG LANG=C bash "$SVAR" --lang ja "$
 ok lang18_ja '((RC == 0)) && has "できたと言える: a"'
 OUT=$(bash "$SVAR" --lang xx "$T/said18.svar" 2>&1); RC=$?
 ok lang18_bad '((RC == 2))'
+# --- 0.25.0 途中が返り値: 置き場（summary.work）を渡せば続きから走る・--with は直す文だけを書く ---
+mkdir -p "$T/rv"
+cat >"$T/rv.svar" <<'E'
+As t, plz.
+一 = sh("echo x >> c1; echo one")
+二 = sh("echo x >> c2; test -e flag && echo two")
+三 = 二?.sh("echo x >> c3; echo three")
+E
+OUT=$(bash "$SVAR" --in "$T/rv" "$T/rv.svar" 2>&1); RC=$?; RV1=$(work_of)
+ok resume_keeps_script '((RC == 1)) && cmp -s "$RV1/.script" "$T/rv.svar" && field 三 "\"state\":\"skipped\""'
+# 置き場だけを渡す。どこから打っても、同じ場所で、同じ記術の続きが走る。通った行は走らせ直さない
+: >"$T/rv/flag"
+OUT=$(cd / && bash "$SVAR" "$RV1" 2>&1); RC=$?
+ok resume_from_work '((RC == 0)) && [[ $(wc -l <"$T/rv/c1") -eq 1 && $(wc -l <"$T/rv/c2") -eq 2 && $(wc -l <"$T/rv/c3") -eq 1 ]] && field 一 "\"reused\":true" && field 二 "\"out\":\"two\"" && field 三 "\"out\":\"three\""'
+# --with: 直す文だけを書く。名前の合う文だけが置き換わり、通っていた行は走らない。直した行の後ろで止まっていた行は走る
+rm -f "$T/rv/flag" "$T/rv"/c?
+OUT=$(bash "$SVAR" --in "$T/rv" "$T/rv.svar" 2>&1); RC=$?; RV1=$(work_of)
+printf '%s\n' '二 = sh("echo x >> c2; echo fixed")' >"$T/rv.fix"
+OUT=$(cd / && bash "$SVAR" --with "$T/rv.fix" "$RV1" 2>&1); RC=$?; RV2=$(work_of)
+ok with_replaces_one '((RC == 0)) && [[ $(wc -l <"$T/rv/c1") -eq 1 && $(wc -l <"$T/rv/c2") -eq 2 && $(wc -l <"$T/rv/c3") -eq 1 ]] && field 一 "\"reused\":true" && field 二 "\"out\":\"fixed\"" && ! field 二 reused && field 三 "\"out\":\"three\""'
+ok with_keeps_composed 'grep -q "echo fixed" "$RV2/.script" && ! grep -q "test -e flag" "$RV2/.script" && [[ $(grep -c "" "$RV2/.script") -eq 4 ]]'
+# 直した走りも途中の走り。直しの上に、もう一度直しを重ねられる。新しい名前の文は末尾へ足す
+printf '%s\n' '四 = 三.sh("echo x >> c4; echo four:{_.out}")' >"$T/rv.fix2"
+OUT=$(bash "$SVAR" --with "$T/rv.fix2" "$RV2" 2>&1); RC=$?; RV3=$(work_of)
+ok with_appends_new '((RC == 0)) && [[ $(wc -l <"$T/rv/c1") -eq 1 && $(wc -l <"$T/rv/c2") -eq 2 && $(wc -l <"$T/rv/c3") -eq 1 && $(wc -l <"$T/rv/c4") -eq 1 ]] && field 四 "\"out\":\"four:three\"" && field 三 "\"reused\":true" && [[ $(tail -n 1 "$RV3/.script") == "四 = "* ]]'
+OUT=$(bash "$SVAR" --plan --with "$T/rv.fix2" "$RV2" 2>&1); RC=$?
+ok with_plan_reads_composed '((RC == 0)) && has "\"name\":\"四\"" && [[ $(wc -l <"$T/rv/c4") -eq 1 ]]'
+# 文の切れ目は同じ読み手が読む: 印だけの行から、ヒアドキュメントの終わりまでが一つの文。中身の「文に見える行」は文ではない
+mkdir -p "$T/rh"
+cat >"$T/rh.svar" <<'E'
+As t, plz.
+頭 = say("head")
+@timeout(20)
+# between the mark and the statement
+中 = sh <<'END'
+echo x >> h2
+cat >/dev/null <<'IN'
+name = sh("not a statement")
+IN
+exit 3
+END
+尻 = 中.say("tail:{_.code}")
+E
+OUT=$(bash "$SVAR" --in "$T/rh" "$T/rh.svar" 2>&1); RC=$?; RH1=$(work_of)
+cat >"$T/rh.fix" <<'E'
+# a comment in the fix
+@timeout(30)
+中 = sh <<'END'
+echo x >> h2
+cat >/dev/null <<'IN'
+尻 = sh("still not a statement")
+IN
+echo mended
+END
+E
+OUT=$(bash "$SVAR" --with "$T/rh.fix" "$RH1" 2>&1); RC=$?; RH2=$(work_of)
+ok with_heredoc_and_marks '((RC == 0)) && field 中 "\"out\":\"mended\"" && field 尻 "\"out\":\"tail:0\"" && [[ $(wc -l <"$T/rh/h2") -eq 2 ]] && ! grep -q "exit 3" "$RH2/.script" && grep -q "@timeout(30)" "$RH2/.script" && ! grep -q "@timeout(20)" "$RH2/.script" && ! grep -q "between the mark" "$RH2/.script" && [[ $(grep -c "^尻 = " "$RH2/.script") -eq 2 ]]'
+# 直しに書けるのは名前つきの文だけ。断る時は、直しの行番号で言い、一行も走らせない
+printf '%s\n' 'echo plain >> c4' >"$T/rv.bad"
+OUT=$(bash "$SVAR" --with "$T/rv.bad" "$RV3" 2>&1); RC=$?
+ok with_refuses_bash_line '((RC == 2)) && has "--with" && has "\"line\":1" && [[ $(wc -l <"$T/rv/c4") -eq 1 ]]'
+mkdir -p "$T/rb"
+printf '%s\n' 'As t, plz.' 'a = sh("true")' 'echo block >> b1' >"$T/rb.svar"
+OUT=$(bash "$SVAR" --in "$T/rb" "$T/rb.svar" 2>&1); RC=$?; RB1=$(work_of)
+printf '%s\n' 'echo sneaky >> b1' >"$T/rb.bad"
+OUT=$(bash "$SVAR" --with "$T/rb.bad" "$RB1" 2>&1); RC=$?
+ok with_seam_closes_block '((RC == 2)) && has "--with" && [[ $(wc -l <"$T/rb/b1") -eq 1 ]]'
+printf '%s\n' '二 = sh("true")' '二 = sh("false")' >"$T/rv.dup"
+OUT=$(bash "$SVAR" --with "$T/rv.dup" "$RV3" 2>&1); RC=$?
+ok with_refuses_name_twice '((RC == 2)) && has "二" && has "\"line\":2"'
+printf '%s\n' '五 = 無い.sh("true")' >"$T/rv.undef"
+OUT=$(bash "$SVAR" --with "$T/rv.undef" "$RV3" 2>&1); RC=$?
+ok with_refuses_undefined '((RC == 2)) && has "無い"'
+OUT=$(bash "$SVAR" --with "$T/rv.fix" "$T/rv.svar" 2>&1); RC=$?
+ok with_needs_work '((RC == 2)) && has "--with"'
+mkdir -p "$T/notwork"
+OUT=$(bash "$SVAR" "$T/notwork" 2>&1); RC=$?
+ok resume_refuses_other_dir '((RC == 2)) && has "notwork"'
+# 記術の引数と名乗りも、前の走りの物で続く
+mkdir -p "$T/rg"
+cat >"$T/rg.svar" <<'E'
+As t, plz.
+a = sh("printf '%s|%s\\n' \"$1\" \"$2\" >> args; test -e flag2")
+E
+OUT=$(bash "$SVAR" --in "$T/rg" "$T/rg.svar" one "t w o" 2>&1); RC=$?; RG1=$(work_of)
+: >"$T/rg/flag2"
+OUT=$(bash "$SVAR" "$RG1" 2>&1); RC=$?
+ok resume_keeps_args '((RC == 0)) && [[ $(sed -n 2p "$T/rg/args") == "one|t w o" ]]'
+printf '%s\n' 'echo plain-run' >"$T/rp.sh"
+OUT=$(bash "$SVAR" --as t "$T/rp.sh" 2>&1); RC=$?; RP1=$(work_of)
+OUT=$(bash "$SVAR" "$RP1" 2>&1); RC=$?
+ok resume_plain_script '((RC == 0)) && has "plain-run" && has "\"actor\":\"t\""'
+OUT=$(bash "$SVAR" --with "$T/rv.fix" "$RP1" 2>&1); RC=$?
+ok with_refuses_plain_script '((RC == 2)) && has "--with"'
+# --with に書いた文は、字が前と同じでも必ず走る（名指しで「もう一度」と言った行）
+printf '%s\n' '一 = sh("echo x >> c1; echo one")' >"$T/rv.same"
+OUT=$(bash "$SVAR" --with "$T/rv.same" "$RV3" 2>&1); RC=$?
+ok with_same_text_runs '[[ $(wc -l <"$T/rv/c1") -eq 2 ]] && ! field 一 reused && field 一 "\"out\":\"one\""'
+
 # --- 0.18.1: 止められた svar（TERM）は、走っている行の子と孫も止める ---
 mk=$((RANDOM % 9000 + 1000))$((RANDOM % 900 + 100)); re="3${mk}[.]5"
 cat >"$T/term181.svar" <<E
@@ -1431,6 +1530,66 @@ left181=$(grep -lsaE "$re" /proc/[0-9]*/cmdline 2>/dev/null | wc -l)
 OUT="seen=$seen181 rc=$trc left=$left181"
 ok term181_stops_lines '((seen181 < 100 && trc == 143 && left181 == 0))'
 clean181; trap - EXIT
+# --- 0.25.0: 止められた svar も、最後の一行で途中（置き場）を返す。渡せば続きから走る ---
+mkdir -p "$T/st"
+cat >"$T/st.svar" <<E
+As t, plz.
+先 = sh("echo x >> $T/st/c1; echo first")
+@pure("waits for the flag and writes nothing") 待 = 先.sh("for k in \$(seq 200); do test -e $T/st/go && break; sleep 0.1; done; test -e $T/st/go && echo went")
+E
+bash "$SVAR" "$T/st.svar" >"$T/st.out" 2>&1 & sp=$!
+for ((k = 0; k < 100; k++)); do [[ -s $T/st/c1 ]] && break; sleep 0.1; done
+# 先 の声が出る（先 の波が終わる）まで待ってから止める
+for ((k = 0; k < 100; k++)); do grep -q '"name":"先"' "$T/st.out" 2>/dev/null && break; sleep 0.1; done
+sleep 0.5
+kill -TERM "$sp"
+for ((k = 0; k < 100; k++)); do kill -0 "$sp" 2>/dev/null || break; sleep 0.1; done
+kill -KILL "$sp" 2>/dev/null; wait "$sp"; trc=$?
+OUT=$(<"$T/st.out"); ST1=$(work_of)
+ok stopped_returns_work '((trc == 143)) && has "\"interrupted\":true" && has "\"state\":\"unknown\"" && [[ -n $ST1 && -f $ST1/.script ]]'
+# もう出した声は二度出さない。止められた時に走っていた行は、名前を返事と summary.running に並べる
+ok stopped_voice_once '[[ $(grep -c "\"name\":\"先\"" <<<"$OUT") -eq 1 ]] && has "\"running\":[\"待\"]" && has "止められた時に走っていた行"'
+: >"$T/st/go"
+OUT=$(bash "$SVAR" "$ST1" 2>&1); RC=$?
+ok stopped_resumes '((RC == 0)) && [[ $(wc -l <"$T/st/c1") -eq 1 ]] && field 先 "\"reused\":true" && field 待 "\"out\":\"went\"" && ! has "No such file"'
+# 止められた走りの返りは、終わっていた行の声も持つ（同じ波に走っている行が居て、まだ出していなかった声）。
+# 置き場を TMPDIR で名指して、速 が結果を残したこと（0.done）を見てから止める
+mkdir -p "$T/st2" "$T/st2tmp"
+cat >"$T/st2.svar" <<E
+As t, plz.
+速 = sh("echo q >> $T/st2/c1; echo quick")
+遅 = sh("echo s >> $T/st2/started; for k in \$(seq 200); do test -e $T/st2/go && break; sleep 0.1; done; test -e $T/st2/go && echo slow")
+E
+TMPDIR="$T/st2tmp" bash "$SVAR" "$T/st2.svar" >"$T/st2.out" 2>&1 & sp=$!
+for ((k = 0; k < 150; k++)); do [[ -s $T/st2/started ]] && compgen -G "$T/st2tmp/svar.*/0.done" >/dev/null && break; sleep 0.1; done
+kill -TERM "$sp"
+for ((k = 0; k < 100; k++)); do kill -0 "$sp" 2>/dev/null || break; sleep 0.1; done
+kill -KILL "$sp" 2>/dev/null; wait "$sp"; trc=$?
+OUT=$(<"$T/st2.out"); ST2=$(work_of)
+ok stopped_says_finished '((trc == 143)) && field 速 "\"state\":\"ok\"" && field 速 "\"out\":\"quick\"" && ! has "\"name\":\"遅\""'
+ok stopped_names_running 'has "\"running\":[\"遅\"]" && has "止められた時に走っていた行" && has "\"interrupted\":true"'
+: >"$T/st2/go"
+OUT=$(bash "$SVAR" "$ST2" 2>&1); RC=$?
+ok stopped_says_resumes '((RC == 0)) && [[ $(wc -l <"$T/st2/c1") -eq 1 ]] && field 速 "\"reused\":true" && field 遅 "\"out\":\"slow\""'
+# 組（@tx）が決まる前に止められたら、控えた write の声は出さない（まだ書いていない）。続きで組が決まって、書く
+mkdir -p "$T/stx" "$T/stxtmp"
+cat >"$T/stx.svar" <<E
+As t, plz.
+@tx(G) 控 = write("$T/stx/artifact") <<'EOF'
+ready
+EOF
+@tx(G) 待 = sh("echo s >> $T/stx/started; for k in \$(seq 200); do test -e $T/stx/go && break; sleep 0.1; done; test -e $T/stx/go")
+E
+TMPDIR="$T/stxtmp" bash "$SVAR" "$T/stx.svar" >"$T/stx.out" 2>&1 & sp=$!
+for ((k = 0; k < 150; k++)); do [[ -s $T/stx/started ]] && compgen -G "$T/stxtmp/svar.*/0.done" >/dev/null && break; sleep 0.1; done
+kill -TERM "$sp"
+for ((k = 0; k < 100; k++)); do kill -0 "$sp" 2>/dev/null || break; sleep 0.1; done
+kill -KILL "$sp" 2>/dev/null; wait "$sp"; trc=$?
+OUT=$(<"$T/stx.out"); STX=$(work_of)
+ok stopped_holds_tx '((trc == 143)) && ! has "\"name\":\"控\"" && has "\"running\":[\"待\"]" && [[ ! -e $T/stx/artifact ]]'
+: >"$T/stx/go"
+OUT=$(bash "$SVAR" "$STX" 2>&1); RC=$?
+ok stopped_tx_resumes '((RC == 0)) && [[ $(<"$T/stx/artifact") == ready ]] && field 控 "\"state\":\"ok\"" && field 待 "\"state\":\"ok\""'
 # --- 0.24.1: 空の値（イシュー #1）。値を取る印に空の値を渡すと、何も走らせずに終了 2。値の付け忘れも 2 ---
 # 0.24.1: an option given an empty value stops before anything runs (exit 2); so does an option given no value at all (issue #1)
 mkdir -p "$T/ev"

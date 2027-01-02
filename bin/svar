@@ -27,7 +27,7 @@
 # 終了コード: 0=全部 ok / 1=err がある / 3=err は無いが unknown がある / 2=記術が読めない
 #             4=受け取った物が送られた物と違う・照らせない（境目で切れた・割れた・書き換わった見込み。走らせていない）
 set -u
-SVAR_VERSION=0.24.6
+SVAR_VERSION=0.25.0
 # 子（sh・wsl）へは呼んだ人のロケールを返す。svar の字句解析だけを C にする。
 # 返さないと、子の MSYS の引数の上限まで変わる（8192−MB_CUR_MAX: C だと 8191、C.UTF-8 だと 8186）。
 # 戻すのは子の殻の中（exec の前）。env を挟むと Windows では子が一つ増え、命令ごとに 14 ms ほど遅くなっていた（2026-12-14 実測）
@@ -51,6 +51,20 @@ case ${OSTYPE:-} in msys*|cygwin*) ONWIN=1 ;; *) ONWIN=0 ;; esac
 # 展開（svar の呼び出し）: 入れ子の深さ・子の作業の置き場・名前の頭・前の走りの置き場・上で走り直した行
 # Expansion (the svar call): nesting depth, the child's work directory, the name prefix, the earlier run, the line above that ran again
 SUBDEPTH=0 SUB_W='' NS='' AGAIN_STALE='' SUBAGAIN='' SUBSTALE='' XATT=0
+# 0.25.0: 途中が返り値。走りは自分の記術を置き場に残し、置き場（summary.work）を記術の位置に渡せば続きから走る。
+# --with は、直す文だけを書いた記術（名前の合う文を置き換え、新しい名前の文を末尾へ足す）。
+#   RESUME_FROM=記術の位置に渡された置き場 / WITH_FILE=直し / WITH_TMP=組んだ記術の仮の置き場 / SCRIPT_TEXT=読んだ記術の全文
+#   OUTLINE・OUTLINE_BASE=文の切れ目だけを出す子（--with の親が起こす）と、残した記術の行数 / PLAIN=名乗りの無い素の bash
+#   SRCB・SRCE=文ごとの最初の行と最後の行（印だけの行から、ヒアドキュメントの終わりまで）
+# 0.25.0: a run's work directory is the run itself, and it can be run again. A run keeps its script there; the directory
+# (summary.work) given where a script goes resumes it. --with names a script holding only the statements to fix.
+RESUME_FROM='' WITH_FILE='' WITH_TMP='' WITH_OUT='' SCRIPT_TEXT='' OUTLINE=0 OUTLINE_BASE=0 PLAIN=0
+SRCB=() SRCE=()
+# WITHN=--with に書いた文の名前（字が前と同じでも必ず走らせる）/ REPLIED=最後の返事を出したか（出す前に終わる時も、置き場を返す）
+# WITHN: names given through --with (they always run) / REPLIED: whether the final reply went out
+declare -A WITHN=()
+REPLIED=0
+EMITTED=()   # 0.25.0: 声を出した行 / the steps whose voice went out
 # 人間権限（Hello, world）: 端末の前の人が sudo のパスワードで上がった記術か・その行・それまでに渡された名乗り・
 # 人間権限が始まる文の番号（それより前の文は名乗ったプログラムのまま）・名乗りの後で上がったか（名前を残す）・sudo が確かめた利用者
 # Human rights (Hello, world): set when a person at a terminal said it and sudo confirmed the password; its line; any
@@ -273,6 +287,14 @@ declare -A MSG_EN=(
   [rt_unverified]='action sent, but @verify could not confirm its effect'
   [rt_again_missing]='--again directory does not exist: "%s"'
   [rt_again_empty]='no previous run records found in --again directory "%s"'
+  [rt_resume_not_work]='"%s" is a directory, but not the work directory of a Svar run (no script was kept there). Pass a script file, or the "work" path an earlier run returned.'
+  [rt_with_needs_work]='--with goes with the work directory of an earlier run: svar --with FIX WORK'
+  [rt_stopped_reply]='Stopped before the run finished. What ran is kept: "svar %s" continues from here.'
+  [rt_stopped_running]='Running when it was stopped (these run again): %s'
+  [rt_with_plain]='The earlier run was a plain Bash script without an actor line, so --with has no statement to replace. Edit the script and use --again.'
+  [rt_resume_cwd]='cannot enter the directory the earlier run worked in: "%s"'
+  [parse_with_bare]='--with takes named steps only (name = call), and this line is plain Bash. To change a Bash block, edit the script and use --again.'
+  [parse_with_line]='in the fix (--with), line %s: %s'
   [rt_run_temp]='cannot create the run directory'
   [rt_argv_misplaced]='--argv-sha256 must be the first argument (another argument may have been inserted)'
   [rt_unknown_arg]='unknown argument "%s"'
@@ -363,6 +385,7 @@ Usage: svar [--fix|--auto|--no-auto] [--as NAME] [--in DIR] [--again WORK] [--pl
        svar --as NAME [--brief] [--len BYTES] [--sha256 HEX] -s < COMMAND_FILE
        svar --argv-sha256 HEX ARGS ...   (hash the NUL-terminated arguments)
        svar --langs                      (the languages a step can be written in)
+       svar [--with FIX] WORK            (resume a run from its "work" directory; FIX replaces steps by name)
 
 --auto (or SVAR_AUTO=1) repairs safe syntax errors in script files and stdin before running. --no-auto turns it off.
 --auto also enables execution repairs for --plan or --graph. --fix previews the full proposal and plan.
@@ -495,6 +518,14 @@ declare -A MSG_JA=(
   [rt_unverified]='送ったが、効いたことを読み戻せなかった（@verify）'
   [rt_again_missing]='--again の置き場が無い「%s」'
   [rt_again_empty]='--again の置き場に、前の走りの記録が無い「%s」'
+  [rt_resume_not_work]='「%s」はフォルダだが、svar の走りの置き場ではない（記術が残っていない）。記術のファイルか、前の走りが返した work の道を渡す'
+  [rt_with_needs_work]='--with は、前の走りの置き場と一緒に使う: svar --with 直し 置き場'
+  [rt_stopped_reply]='走りの途中で止まった。走った分は残っている。svar %s で続きから走る'
+  [rt_stopped_running]='止められた時に走っていた行（続きではもう一度走る）: %s'
+  [rt_with_plain]='前の走りは名乗りの行の無い素の bash の台本なので、--with で置き換える文が無い。台本を直して --again を使う'
+  [rt_resume_cwd]='前の走りの作業フォルダに入れない「%s」'
+  [parse_with_bare]='--with に書けるのは名前つきの文だけ（名 = 呼び出し）で、この行は素の bash。bash の塊を直す時は、記術を直して --again を使う'
+  [parse_with_line]='直し（--with）の %s 行目: %s'
   [rt_run_temp]='作業の置き場が作れない'
   [rt_argv_misplaced]='--argv-sha256 が先頭に無い（並びの前に何かが入った見込み）'
   [rt_unknown_arg]='知らない引数「%s」'
@@ -585,6 +616,7 @@ declare -A MSG_JA=(
         svar --as 名前 [--brief] [--len バイト数] [--sha256 指紋] -s < 命令ファイル
         svar --argv-sha256 指紋 引数…（各引数を NUL で終えて照合）
         svar --langs（行に書けるプログラム言語の一覧）
+        svar [--with 直し] 置き場（前の走りが返した work の道。続きから走る。直しは、名前の合う文だけを置き換える）
 
 --auto（または SVAR_AUTO=1）で、ファイルと標準入力の記術の構文を直してから走らせます。--no-auto で切ります。
 --auto は --plan・--graph でも実行時の構文修正を有効にします。--fix は修正案の全文と実行計画を表示します。
@@ -681,12 +713,17 @@ jset() {
   printf -v "$1" '"%s"' "$_js_s"
 }
 fail2() { # 記術が読めない。一行も走らせずに止まる
-  local m; jset m "$2"
+  local m ln=$1 tx=$2
+  # 0.25.0: 直し（--with）の中の誤りは、直しの行番号で言う（子が読むのは、残した記術の後ろに直しをつないだ物）
+  # 0.25.0: an error inside a fix (--with) is reported by the fix's own line number
+  if ((OUTLINE && ln > OUTLINE_BASE)); then ln=$((ln - OUTLINE_BASE)); printf -v tx -- "${messages[parse_with_line]}" "$ln" "$2"; fi
+  jset m "$tx"
+  [[ -z ${WITH_TMP:-} ]] || rm -rf -- "$WITH_TMP"
   if [[ -n ${FIX_EDITS:-} && ${FIX_REPORTED:-0} == 0 ]]; then fix_report blocked; fi
   # svar の呼び出しの子なら、親が読めるように「行番号<TAB>訳」を標準エラーにも出す
   # A child started by a svar call also prints "line<TAB>reason" on stderr for its parent
-  ((SUBDEPTH)) && printf '%s\t%s\n' "$1" "$2" >&2
-  printf '{"state":"err","line":%s,"note":%s%s}\n' "$1" "$m" "${FAIL2_EXTRA:+,$FAIL2_EXTRA}"
+  ((SUBDEPTH)) && printf '%s\t%s\n' "$ln" "$tx" >&2
+  printf '{"state":"err","line":%s,"note":%s%s}\n' "$ln" "$m" "${FAIL2_EXTRA:+,$FAIL2_EXTRA}"
   exit 2
 }
 fail2_msg() {
@@ -969,6 +1006,7 @@ parse_marks() {
 parse_stmt() {
   local i=$N
   NAME[i]='' KIND[i]='' ARG[i]='' RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$LNO
+  SRCB[i]=$LNO   # 0.25.0: 文の最初の行（印だけの行があれば、その最初の行）/ first line of the statement, marks included
   ARAW[i]=0 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]='' HOLD[i]='' TX[i]='' RESC[i]=0 AFT[i]='' AFTSET[i]=0 UNDO[i]=0
   IN[i]='' BODY[i]='' BRAW[i]=0 BLINES[i]=0 HASBODY[i]=0 EACH[i]=0 ISBASH[i]=0 BARR[i]=$LASTBARE SVK[i]='' SVA[i]='' SVR[i]=0 LIT[i]='' SUBPLAN[i]=''
   local m c token rhs receiver_pos receiver_len operator_pos k parent
@@ -980,7 +1018,14 @@ parse_stmt() {
   read_ident nm; skip_ws; want '='
   parse_marks
   [[ $nm == _ ]] && fail2_msg "$LNO" parse_reserved_name
-  [[ -n ${IDX[$nm]+x} ]] && fail2_msg "$LNO" parse_duplicate_name "$nm"
+  if [[ -n ${IDX[$nm]+x} ]]; then
+    # 0.25.0: 直し（--with）の文は、残した記術の名前つきの文と同じ名前を使える（その文を置き換える）。
+    # 直しの中で同じ名前を二度付けるのと、素の bash の塊の名前は、今までどおり断る
+    # 0.25.0: a statement of a fix (--with) may reuse the name of a named statement of the kept script, which it
+    # replaces. The same name twice inside the fix, or the name of a Bash block, is refused as before
+    local dup=${IDX[$nm]}
+    ((OUTLINE && LNO > OUTLINE_BASE && SRCB[dup] <= OUTLINE_BASE && !ISBASH[dup])) || fail2_msg "$LNO" parse_duplicate_name "$nm"
+  fi
   rhs=$POS
   read_ident t
   local after=$POS; skip_ws
@@ -1152,10 +1197,10 @@ parse_stmt() {
   # 読めない記術が一つでもあれば、親も一行も走らせない。パイプで受け取る記術は、走る時に子が読む
   # A fixed svar script (nothing to fill in) is read now by a child --plan, nested scripts included. If any of it
   # would be refused, the parent runs nothing. A script that arrives through a pipe is read by the child at run time
-  if [[ $C_KIND == svar ]] && ((!PIPE[i])) && { ((ARAW[i])) || [[ ! ${ARG[i]} =~ $RE_INTERP ]]; }; then
+  if ((!OUTLINE)) && [[ $C_KIND == svar ]] && ((!PIPE[i])) && { ((ARAW[i])) || [[ ! ${ARG[i]} =~ $RE_INTERP ]]; }; then
     svar_check "$i"
   fi
-  WAVE[i]=$w NAME[i]=$nm IDX[$nm]=$i
+  WAVE[i]=$w NAME[i]=$nm IDX[$nm]=$i SRCE[i]=$SRCI
   ((N++))
 }
 # staged_ok 行 — {名.staged} は、@tx の付いた write の行の控え（まだ書く先に置いていない中身）だけを指す
@@ -1230,6 +1275,9 @@ flush_bare() {
   local body=$BTXT l0=$BTL i=$N k w=0
   BTXT='' BTL=0
   empty_cmd sh "$body" && return 0
+  # 0.25.0: 直し（--with）には名前つきの文だけを書く（素の bash の行は、どの文を直すのかを名指せない）
+  # 0.25.0: a fix (--with) holds named statements only; a plain Bash line names nothing to replace
+  ((OUTLINE && l0 > OUTLINE_BASE)) && fail2_msg "$l0" parse_with_bare
   [[ -z ${IDX["bash:$l0"]+x} ]] || fail2_msg "$l0" parse_duplicate_name "bash:$l0"
   NAME[i]="bash:$l0" KIND[i]=sh ARG[i]=$body RECV[i]=-1 COND[i]=0 AGAIN[i]=0 IDEM[i]=0 PURE[i]=0 TMO[i]='' EXPR[i]='' REJ[i]='' VKIND[i]='' VARG[i]='' SRCL[i]=$l0
   ARAW[i]=1 VRAW[i]=0 PIPE[i]=0 STRICT[i]=0 IDEMWHY[i]='' PUREWHY[i]='' HOLD[i]='' TX[i]='' RESC[i]=0 AFT[i]='' AFTSET[i]=0 UNDO[i]=0
@@ -1238,6 +1286,7 @@ flush_bare() {
   literal_refs "$i" "$body" "$l0"
   for ((k = 0; k < i; k++)); do ((WAVE[k] + 1 > w)) && w=$((WAVE[k] + 1)); done
   WAVE[i]=$w IDX["bash:$l0"]=$i
+  local nls=${body//[!$'\n']/}; SRCB[i]=$l0 SRCE[i]=$((l0 + ${#nls}))
   FLOOR=$((w + 1)) LASTBARE=$i
   ((N++))
 }
@@ -1276,6 +1325,7 @@ load() {
   local crlf=0; [[ $text == *$'\r\n'* ]] && crlf=1
   # CRLF だけを LF にする。単独の CR は残す（塊の途中でも、ファイルの終わりでも。一字も変えない）
   text=${text//$'\r\n'/$'\n'}
+  SCRIPT_TEXT=$text   # 0.25.0: 置き場に残す記術（BOM と CRLF を外した、読んだとおりの字）/ the script as read, kept in the work directory
   if [[ $FIX_MODE == fix ]]; then FIX_TAIL=${text##*[!$'\n']}; fi
   while [[ $text == *$'\n' ]]; do text=${text%$'\n'}; done
   # 行を並びに読んでから順に進む（塊 <<区切り は、続く行をその場で読み進めるので）
@@ -1287,6 +1337,9 @@ load() {
   ((SUB_HUMAN)) && HUMAN=1 HUMAN_FROM=0 HELLO_KEEPS_ACTOR=1
   while ((SRCI < ${#SRC[@]})); do
     raw=${SRC[SRCI]}; ((SRCI++)); LNO=$SRCI
+    # 0.25.0: 残した記術と直しの境目で、続いていた素の bash を閉じる（直しの素の行を、残した記術の最後の塊に混ぜない）
+    # 0.25.0: at the seam between the kept script and the fix, close a running Bash block
+    ((OUTLINE && LNO == OUTLINE_BASE + 1)) && flush_bare
     LINE=$raw
     LINE=${LINE#"${LINE%%[!$SP]*}"}; LINE=${LINE%"${LINE##*[!$SP]}"}
     if ((!started)); then
@@ -1313,7 +1366,7 @@ load() {
       [[ -n $ACTOR ]] || fail2_msg "$LNO" parse_no_actor
       if ((!SUBDEPTH)); then
         # 名乗りの行が無いファイルは、丸ごと素の bash。svar の文を探さず、ここから終わりまでを一字も変えずに一つの塊にする
-        local k; BTXT=$raw BTL=$LNO
+        local k; BTXT=$raw BTL=$LNO PLAIN=1
         for ((k = SRCI; k < ${#SRC[@]}; k++)); do BTXT+=$'\n'${SRC[k]}; done
         # 元のファイルが、いま読んだ字と一字も違わない（CRLF を直していない）なら、写しではなく元の道で走らせる。
         # $0 と BASH_SOURCE が台本自身を指すので、台本の隣の物を読む bash の台本がそのまま通る
@@ -2404,10 +2457,40 @@ stop_lines() {
   kill -KILL "${ps[@]}" 2>/dev/null
   return 0
 }
+# stopped_reply — 0.25.0。返事を出す前に svar が終わる時（止められた・内部の誤り）も、最後の一行で置き場を返す。
+# 途中が返り値。置き場には記術と、終わった行の結果が残っているので、svar に渡せば続きから走る。
+# 呼び手がもう読んでいない時（閉じた管）に書いて落ちないよう、PIPE を受け流してから書く
+# stopped_reply - 0.25.0: when Svar ends before its reply (stopped, or an internal error), the last line still returns
+# the work directory. The kept script and the finished lines are there, so handing it back to svar resumes the run.
+# SIGPIPE is ignored first: the caller may no longer be reading
+stopped_reply() {
+  local a wj m i n rj='' rl=''
+  trap '' PIPE
+  # 終わっていた行の声を、まだ出していなければ出す。止められた時に走っていた行は、結果を残していないので名前だけを返す。
+  # 組（@tx）の行の声は出さない（組が決まる前の結果で、控えた write はまだ書いていない）
+  # The voices of the steps that had finished and were not printed yet. A step that was running left no result and is
+  # only named. A @tx member is not voiced: its group was not settled, and a held write is not written yet
+  for ((i = 0; i < ${N:-0}; i++)); do
+    [[ -n ${EMITTED[i]-} ]] && continue
+    if [[ -f $W/$i.done ]]; then
+      [[ -s $W/$i.state && -z ${TX[i]-} ]] && emit "$i" 2>/dev/null
+      continue
+    fi
+    [[ -f $W/$i.bg ]] || continue
+    jset n "$NS${NAME[i]}"; rj+="$n,"
+    if [[ -z $rl ]]; then rl=$NS${NAME[i]}; else msg rt_list_pair "$rl" "$NS${NAME[i]}"; rl=$MSG; fi
+  done
+  msg rt_stopped_reply "$W"; m=$MSG
+  [[ -n $rl ]] && { msg rt_stopped_running "$rl"; m+=$'\n'$MSG; }
+  jset m "$m"; jset a "$ACTOR"; jset wj "$W"
+  printf '{"reply":{"text":%s},"summary":{"state":"unknown","interrupted":true,"actor":%s,"work":%s,"running":[%s]}}\n' "$m" "$a" "$wj" "${rj%,}" 2>/dev/null
+  return 0
+}
 stop_left() { # svar が途中で終わる時も、起こした物を残さない（EXIT の trap から呼ぶ）
   local p
   stop_lines   # 0.18.1
   for p in "$W"/*.pid; do [[ -f $p ]] || continue; p=${p##*/}; stop_one "${p%.pid}"; done
+  ((REPLIED || SUBDEPTH || RAW)) || stopped_reply
 }
 stop_services() { # 全部の行が終わったら、起こした物を書いた順に止めて、止めた時の出力を声にする
   local i o e n m TRUNC extra died
@@ -2450,7 +2533,9 @@ load_prev() {
     [[ -f $f ]] || continue
     n=$(<"$f"); f=${f##*/}; PREV[$n]=${f%.name}
   done
-  ((${#PREV[@]})) || fail2_msg 0 rt_again_empty "$AGAIN_FROM"
+  # 0.25.0: 置き場から続ける時は、記録が一つも無くてもよい（記術は残っているので、最初から走る）
+  # 0.25.0: resuming a work directory needs no record: its script is there, so the run starts from the top
+  ((${#PREV[@]})) || [[ -n $RESUME_FROM ]] || fail2_msg 0 rt_again_empty "$AGAIN_FROM"
 }
 # same_file 前 今 — 0 同じ・1 違う（どちらかが無い時も）・2 比べられなかった（cmp が読めない・起動できない。0.24.3・issue #4）
 # same_file EARLIER NOW - 0 same, 1 different (also when either is missing), 2 could not compare (0.24.3, issue #4)
@@ -2501,6 +2586,9 @@ again_line() {
   local i=$1 j ps a b sw
   AST='' AREASON=''
   [[ -n ${SVK[i]} ]] && return 0     # 起こしたままにする行は、毎回起こす
+  # 0.25.0: --with に書いた文は、字が前と同じでも必ず走る（書き手が名指しで「もう一度」と言った行）
+  # 0.25.0: a statement given through --with always runs, even with unchanged text: it was named to run again
+  [[ -n ${WITHN[${NAME[i]}]+x} ]] && return 0
   if [[ ${KIND[i]} == svar ]]; then
     # 展開する行は毎回走らせる。前の展開の置き場を子の --again に渡し、どの行を使い回すかは子が一行ずつ決める。
     # 上の外へ効きうる行が走り直したなら、それも子に伝える（子の行の前の結果も、まだ正しいかは分からない）
@@ -2514,7 +2602,11 @@ again_line() {
   [[ -n $PURE_ORIG ]] && return 0  # A script can inspect its own path and bytes; execute it afresh.
   same_work "$i"; sw=$?
   ((sw == 1)) && return 0
-  j=${PREV[${NAME[i]}]}; ps=$(<"$AGAIN_FROM/$j.state")
+  j=${PREV[${NAME[i]}]}
+  # 0.25.0: 前の走りで結果を残さずに終わった行（止められた走りの、走っていた行）は、ふつうに走らせる
+  # 0.25.0: a line that left no result in the earlier run (it was running when the run was stopped) runs normally
+  [[ -f $AGAIN_FROM/$j.state ]] || return 0
+  ps=$(<"$AGAIN_FROM/$j.state")
   if ((sw == 2)); then
     # 0.24.3: 前と同じ仕事かを比べられなかった（cmp が読めない・起動できない）。読むだけの行と @idem の行は走り直す。
     # それ以外は、外へ二度効かせないように走らせず、前の結果のまま unknown にする（issue #4）
@@ -2844,6 +2936,8 @@ emit_sub() {
 }
 emit() {
   local i=$1 o e st rs n a ef ex TRUNC='' extra=''
+  # 0.25.0: 出した声を控える（止められた時に、終わっていてまだ出していない行の声だけを出す）
+  EMITTED[$1]=1
   [[ ${KIND[i]} == svar ]] && emit_sub "$i"
   if ((SVAR_BRIEF)) && [[ $(<"$W/$i.state") == ok ]]; then emit_brief "$i"; return; fi
   clip_field o "$i" out; clip_field e "$i" err
@@ -3243,6 +3337,15 @@ do_run() {
   else
     W=$(mktemp -d "${TMPDIR:-/tmp}/svar.XXXXXX") || fail2_msg 0 rt_run_temp
   fi
+  # 0.25.0: 途中が返り値。置き場に、読んだ記術と、走らせ方（名乗り・作業の場所・引数・起こした場所・Auto か）を残す。
+  # 置き場だけを svar に渡せば、同じ走りの続きが走る
+  # 0.25.0: the work directory keeps the script and how it was started, so the directory alone can be run again
+  if ((!SUBDEPTH && !RAW)); then
+    printf '%s' "$SCRIPT_TEXT" >"$W/.script"
+    { ((${#SARGS[@]})) && printf '%s\0' "${SARGS[@]}"; } >"$W/.args"
+    printf '%s' "$ACTOR" >"$W/.actor"; printf '%s' "$SVAR_IN" >"$W/.in"; printf '%s' "$PWD" >"$W/.cwd"
+    [[ $FIX_MODE == auto ]] && : >"$W/.auto"
+  fi
   [[ -n $AGAIN_FROM ]] && load_prev
   # svar が途中で終わる時も、起こした物を残さない
   trap stop_left EXIT
@@ -3496,6 +3599,7 @@ do_run() {
   if ((SUBDEPTH)); then { for sx in "${said[@]}"; do printf '%s\n' "$sx"; done; } >"$W/.said"; fi
   jset txt "$txt"; jset a "$ACTOR"; jset s "$SHEBANG"; local wj; jset wj "$W"
   local obs; printf -v obs '%(%Y-%m-%dT%H:%M:%S%z)T' -1
+  REPLIED=1
   local cj aj=''; jset cj "${SVAR_IN:-$PWD}"
   ((${#SARGS[@]})) && aj+=",\"args\":${#SARGS[@]}"
   local uj=''; jset uj "$HUMAN_ACCT"
@@ -3638,6 +3742,70 @@ human_check() {
   [[ -z $ACTOR_GIVEN || $ACTOR_GIVEN == "$me" ]] || fail2_msg "$HELLO_LNO" parse_actor_conflict "$ACTOR_GIVEN" "$me"
   ACTOR=$me
 }
+# ---------- 0.25.0: 途中が返り値（置き場を渡せば続きから・--with は直す文だけ） ----------
+# do_outline — 読んだ記術の文ごとに「最初の行・最後の行・素の bash の塊か・名前」を出す（--with の親が、子に読ませる）。
+# 名乗りの行が無い素の bash の台本なら、頭に plain の一行
+# do_outline - first line, last line, whether it is a Bash block, and the name of every statement, for a --with parent;
+# a leading "plain" line marks a script without an actor line
+do_outline() {
+  local i
+  ((PLAIN)) && printf 'plain\n'
+  for ((i = 0; i < N; i++)); do printf '%s\t%s\t%s\t%s\n' "${SRCB[i]}" "${SRCE[i]}" "${ISBASH[i]}" "${NAME[i]}"; done
+}
+# with_compose 置き場 直し — 残した記術の、名前の合う文を直しの文で置き換え、新しい名前の文を末尾へ足す。
+# 文の切れ目（印だけの行から、ヒアドキュメントの終わりまで）は、同じ読み手（load）に子で読ませる。
+# 子が読むのは「残した記術の後ろに直しをつないだ物」で、直しの中の誤りは、直しの行番号で返ってくる（fail2）。
+# 出来た記術の道を WITH_OUT に返す。片づけは main が、読み終えた後でする（WITH_TMP）
+# with_compose WORK FIX - replace the kept script's statements by the fix's statements of the same name, and append
+# statements with new names. Statement boundaries (marks on their own lines through the end of a heredoc) come from
+# the same reader: a child loads the kept script followed by the fix and prints the ranges. WITH_OUT is the result
+with_compose() {
+  local work=$1 fix=$2 d t nb=0 l b e ib nm rc res k nul=0 chunk pb pe
+  local -a B=() P=() O=() PN=() AT=() au=() as=()
+  local -A RB=() RE=() PB=() PE=()
+  d=$(mktemp -d "${TMPDIR:-/tmp}/svarwith.XXXXXX") || fail2_msg 0 rt_temp_failed
+  WITH_TMP=$d
+  if [[ $fix == - ]]; then cat >"$d/fix"
+  else [[ -r $fix && ! -d $fix ]] || fail2_msg 0 parse_unreadable_file "$fix"; cat -- "$fix" >"$d/fix"; fi
+  while IFS= read -r -d '' chunk; do ((++nul)); done <"$d/fix"
+  ((nul)) && fail2_msg 0 parse_nul "$nul"
+  t=$(cat -- "$d/fix"; printf x); t=${t%x}
+  [[ $t == $'\xef\xbb\xbf'* ]] && t=${t#$'\xef\xbb\xbf'}
+  t=${t//$'\r\n'/$'\n'}
+  while [[ $t == *$'\n' ]]; do t=${t%$'\n'}; done
+  mapfile -t P <<<"$t"
+  t=$(cat -- "$work/.script"; printf x); t=${t%x}
+  while [[ $t == *$'\n' ]]; do t=${t%$'\n'}; done
+  mapfile -t B <<<"$t"
+  nb=${#B[@]}
+  { printf '%s\n' "${B[@]}"; printf '%s\n' "${P[@]}"; } >"$d/cat"
+  [[ $FIX_MODE == auto ]] && au=(--auto)
+  [[ -n $ACTOR ]] && as=(--as "$ACTOR")
+  res=$(SVAR_LANG=$display_lang "$BASH" "$SVAR_SELF" --sub-outline "$nb" "${au[@]}" "${as[@]}" "$d/cat"); rc=$?
+  if ((rc)); then [[ -n $res ]] && printf '%s\n' "$res"; rm -rf -- "$d"; exit "$rc"; fi
+  while IFS=$'\t' read -r b e ib nm; do
+    [[ $b == plain ]] && fail2_msg 0 rt_with_plain
+    [[ $b =~ ^[0-9]+$ ]] || continue
+    if ((b <= nb)); then ((ib)) || { RB[$nm]=$b; RE[$nm]=$e; }
+    else PN+=("$nm"); PB[$nm]=$b; PE[$nm]=$e; WITHN[$nm]=1; fi
+  done <<<"$res"
+  for nm in "${PN[@]}"; do [[ -n ${RB[$nm]+x} ]] && AT[${RB[$nm]}]=$nm; done
+  l=1
+  while ((l <= nb)); do
+    if [[ -n ${AT[l]+x} ]]; then
+      nm=${AT[l]}; pb=${PB[$nm]} pe=${PE[$nm]}
+      for ((k = pb; k <= pe; k++)); do O+=("${P[k - nb - 1]}"); done
+      l=$((${RE[$nm]} + 1))
+    else O+=("${B[l - 1]}"); ((l++)); fi
+  done
+  for nm in "${PN[@]}"; do
+    [[ -n ${RB[$nm]+x} ]] && continue
+    pb=${PB[$nm]} pe=${PE[$nm]}
+    for ((k = pb; k <= pe; k++)); do O+=("${P[k - nb - 1]}"); done
+  done
+  printf '%s\n' "${O[@]}" >"$d/script.svar"
+  WITH_OUT=$d/script.svar
+}
 check_in() { # 作業の場所（--in / SVAR_IN）は、走らせる前に確かめて絶対の道にする
   [[ -z $SVAR_IN ]] && return 0
   [[ -d $SVAR_IN ]] || fail2_msg 0 rt_cwd_missing "$SVAR_IN"
@@ -3691,14 +3859,20 @@ main() {
       --sub-human)
         ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
         ((n++)); SUB_HUMAN=1 HUMAN_ACCT=${!n}; ((n++)) ;;
-      --as|--again|--in|--again-stale)
+      --as|--again|--in|--again-stale|--with)
         ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
         ((n++))
         # 0.24.1: 空の値は、付けなかったのと同じになって黙って外れていた。--again "" は新しい走りとして最初から走り、外へ効く行を二度走らせた（イシュー #1）
         # 0.24.1: an empty value used to read as "not given": --again "" started a fresh run and repeated side effects (issue #1)
         [[ -n ${!n} ]] || fail2_msg 0 rt_empty_option_value "$a"
-        case $a in --as) ACTOR=${!n} ;; --again) AGAIN_FROM=${!n} ;; --in) SVAR_IN=${!n} ;; --again-stale) AGAIN_STALE=${!n} ;; esac
+        case $a in --as) ACTOR=${!n} ;; --again) AGAIN_FROM=${!n} ;; --in) SVAR_IN=${!n} ;; --again-stale) AGAIN_STALE=${!n} ;; --with) WITH_FILE=${!n} ;; esac
         ((n++)) ;;
+      --sub-outline)
+        # 0.25.0: --with の親が起こす子の印。残した記術の行数を受け取り、文の切れ目だけを出して終わる（何も走らせない）
+        # 0.25.0: used by a --with parent: the kept script's line count; the child prints statement ranges and runs nothing
+        ((n < $#)) || fail2_msg 0 rt_missing_option_value "$a"
+        ((n++)); [[ ${!n} =~ ^[0-9]+$ ]] || fail2_msg 0 rt_missing_option_value "$a"
+        OUTLINE=1 OUTLINE_BASE=${!n} want_plan=4; ((n++)) ;;
       --sub)
         # svar の呼び出しが子を起こす時の印: 深さ・作業の置き場・名前の頭 / used by the svar call: depth, work directory, name prefix
         ((n + 3 <= $#)) || fail2_msg 0 rt_missing_option_value "$a"
@@ -3729,8 +3903,37 @@ main() {
   # 0.22.0: Auto は既定ではない（作者の裁定）。--auto か SVAR_AUTO=1（0 以外）で入る。--no-auto が SVAR_AUTO より上
   # 0.22.0: Auto is opt-in. --auto or a nonzero SVAR_AUTO turns it on; --no-auto wins over SVAR_AUTO
   if [[ -z $FIX_MODE && ${SVAR_AUTO:-0} != 0 ]] && ((!no_auto && !want_plan && !SUBDEPTH)); then FIX_MODE=auto; fi
+  # 0.25.0: 記術の位置に渡したフォルダは、前の走りの置き場（summary.work）。残した記術で続きから走る。
+  # 名乗り・作業の場所・引数は前の走りの物を使う（渡せば、渡した物が勝つ）。どこから打っても同じ走りになるよう、
+  # 前の走りが起こされた場所へ移る。--with は、直す文だけを書いた記術
+  # 0.25.0: a directory where the script goes is the work directory of an earlier run (summary.work): the kept script
+  # resumes there. Actor, --in and arguments come from that run unless given again, and Svar enters the directory the
+  # run was started in, so the same command resumes it from anywhere. --with names a script with only the fixes
+  if [[ $script != - && -d $script ]]; then
+    [[ -f $script/.script ]] || fail2_msg 0 rt_resume_not_work "$script"
+    RESUME_FROM=$(cd -- "$script" 2>/dev/null && pwd) || fail2_msg 0 rt_resume_not_work "$script"
+    [[ -z $AGAIN_FROM || $AGAIN_FROM == /* || $AGAIN_FROM =~ ^[A-Za-z]:[\\/] ]] || AGAIN_FROM=$PWD/$AGAIN_FROM
+    [[ -n $AGAIN_FROM ]] || AGAIN_FROM=$RESUME_FROM
+    [[ -z $WITH_FILE || $WITH_FILE == - || $WITH_FILE == /* || $WITH_FILE =~ ^[A-Za-z]:[\\/] ]] || WITH_FILE=$PWD/$WITH_FILE
+    [[ -n $SVAR_IN || ! -s $RESUME_FROM/.in ]] || SVAR_IN=$(<"$RESUME_FROM/.in")
+    [[ -z $SVAR_IN || $SVAR_IN == /* || $SVAR_IN =~ ^[A-Za-z]:[\\/] ]] || SVAR_IN=$PWD/$SVAR_IN
+    if [[ -s $RESUME_FROM/.cwd ]]; then
+      local rcwd; rcwd=$(<"$RESUME_FROM/.cwd")
+      cd -- "$rcwd" 2>/dev/null || fail2_msg 0 rt_resume_cwd "$rcwd"
+    fi
+    [[ -n $ACTOR || ! -s $RESUME_FROM/.actor ]] || ACTOR=$(<"$RESUME_FROM/.actor")
+    if ((${#SARGS[@]} == 0)) && [[ -s $RESUME_FROM/.args ]]; then mapfile -d '' -t SARGS <"$RESUME_FROM/.args"; fi
+    [[ -z $FIX_MODE && -f $RESUME_FROM/.auto ]] && ((!no_auto)) && FIX_MODE=auto
+    script=$RESUME_FROM/.script
+    if [[ -n $WITH_FILE ]]; then with_compose "$RESUME_FROM" "$WITH_FILE"; script=$WITH_OUT; fi
+  elif [[ -n $WITH_FILE ]]; then
+    fail2_msg 0 rt_with_needs_work
+  fi
   check_in
   load "$script"
+  # 0.25.0: 組んだ記術は読み終えた。仮の置き場を片づける / the composed script has been read
+  if [[ -n $WITH_TMP ]]; then rm -rf -- "$WITH_TMP"; WITH_TMP=''; fi
+  if ((want_plan == 4)); then do_outline; exit 0; fi
   ((SUBDEPTH && N > SVAR_EXPAND_MAX)) && fail2_msg 0 rt_expand_max "$N" "$SVAR_EXPAND_MAX"
   wait_check
   if [[ $FIX_MODE == fix ]]; then

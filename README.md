@@ -32,22 +32,77 @@ Bash reports `tail`'s exit code, so an agent reading `0` goes on to ship. The sa
 ```bash
 cat > first.svar <<'E'
 As Agent, plz.
-test = sh("bash check.sh | tail -n 1")
 lint = sh("echo lint clean")
+test = sh("bash check.sh | tail -n 1")
 ship = test?.sh("echo shipped > release.txt")
 E
 bash /path/to/Svar/bin/svar --brief --lang en first.svar; echo "exit: $?"
 ```
 
 ```text
-{"line":2,"name":"test","state":"err","code":0,"out":"12 tests, 1 failed","err":"","attempts":1,"note":"On the left of the last |, bash (exit 1) did not pass"}
 {"name":"lint","state":"ok","out":"lint clean"}
+{"line":3,"name":"test","state":"err","code":0,"out":"12 tests, 1 failed","err":"","attempts":1,"note":"On the left of the last |, bash (exit 1) did not pass"}
 {"line":4,"name":"ship","state":"skipped","code":null,"out":"","err":"","attempts":0,"note":"receiver \"test\" was not ok (?.)"}
 {"reply":{"text":"Completed: lint\nDid not pass: test\nSkipped: ship"},"summary":{"state":"err","actor":"Agent","work":"/tmp/svar.X5DaWw","said":{"done":["lint"],"failed":["test"],"skipped":["ship"]}}}
 exit: 1
 ```
 
 `test` is `err`, so `ship` never started and `release.txt` does not exist. `lint` does not read `test`, so it ran alongside. The last record is the reply an agent can repeat as it is.
+
+## Fix it, and go on
+
+The last record above returns a work directory in `summary.work`. That directory is the run, as far as it got: the
+script and the results of the steps that passed are kept there. Fix the check, then hand the directory back to Svar:
+
+```bash
+printf '%s\n' 'echo "12 tests, 0 failed"' > check.sh
+bash /path/to/Svar/bin/svar --brief --lang en /tmp/svar.X5DaWw; echo "exit: $?"
+```
+
+```text
+{"name":"lint","state":"ok","out":"lint clean","reused":true}
+{"name":"test","state":"ok","out":"12 tests, 0 failed"}
+{"name":"ship","state":"ok"}
+{"reply":{"text":"Completed: test, ship\nReused without rerunning: lint"},"summary":{"state":"ok","actor":"Agent","work":"/tmp/svar.UJOyxG","again":"/tmp/svar.X5DaWw","said":{"done":["test","ship"],"kept":["lint"]}}}
+exit: 0
+```
+
+`lint` did not run again. `test`, which had not passed, ran; `ship`, which was waiting for it, ran for the first time.
+When a statement itself needs fixing, write only that statement and add it with `--with`:
+
+```bash
+printf '%s\n' 'ship = test?.sh("echo shipped twice > release.txt")' > fix.svar
+bash /path/to/Svar/bin/svar --brief --lang en --with fix.svar /tmp/svar.UJOyxG; echo "exit: $?"
+```
+
+```text
+{"name":"lint","state":"ok","out":"lint clean","reused":true}
+{"name":"test","state":"ok","out":"12 tests, 0 failed","reused":true}
+{"name":"ship","state":"ok"}
+{"reply":{"text":"Completed: ship\nReused without rerunning: lint, test"},"summary":{"state":"ok","actor":"Agent","work":"/tmp/svar.SCxV6b","again":"/tmp/svar.UJOyxG","said":{"done":["ship"],"kept":["lint","test"]}}}
+exit: 0
+```
+
+A statement with a name the script already has is replaced; a new name is appended. The script is not written again,
+and the fixed run returns a work directory too, so fixes stack. A run that was stopped (a deadline, Ctrl+C) also
+returns its work directory in its last record (section 4.8).
+
+## Three things to remember
+
+1. The first statement is `As NAME, plz.` Everything else can stay Bash.
+2. A line with a name, `name = sh("...")`, starts without waiting for the other lines. A line that needs an earlier
+   result writes `{name.out}` and waits for that line.
+3. Bash's `;`, `&&`, `||` and `|` are written like this between named lines:
+
+| Bash | Svar | Runs |
+|---|---|---|
+| `a; b` | `b = a.sh("...")` | after `a` ends, passed or not |
+| `a && b` | `b = a?.sh("...")` | only when `a` passed |
+| `a \|\| b` | `b = a!.sh("...")` | only when `a` did not pass |
+| `a \| b` | `b = a \| sh("...")` | with `a`'s output on standard input |
+
+Marks (`@timeout`, `@expect` and the rest) can wait until you need one; section 3.5 lists them. A mistake is cheap: the
+run returns how far it got, and you continue from there with only the statements you fix.
 
 ## What it moves into the language
 
@@ -67,7 +122,7 @@ into the language:
 
 The name follows bash (Bourne-Again SHell). *Svar* is Swedish and Norwegian for "answer".
 
-This document specifies Svar 0.24.6 (`bin/svar`).
+This document specifies Svar 0.25.0 (`bin/svar`).
 
 On Windows, run `.\windows\build.ps1` once after cloning, then invoke `.\bin\svar.exe` from PowerShell, cmd, or another process. Put that checkout's `bin` directory on the calling process's PATH to use `svar` by name. The launcher inherits stdin, stdout, stderr and the working directory and returns the interpreter's exit code. It starts Git Bash directly. For a custom Git install, set `SVAR_BASH` to its absolute `bash.exe` path.
 日本語の仕様書: [README.ja.md](README.ja.md) / What we found in bash on Windows: [windows/README.md](windows/README.md)
@@ -186,6 +241,8 @@ bin/svar --brief examples/superset.svar       # run, and print a short reply (5.
 bin/svar --as me build.sh arg1 arg2           # any bash script, unchanged
 bin/svar --as me -s < command.sh              # one command, in place of bash -c (section 7)
 bin/svar --again /tmp/svar.XXXXXX script.svar # continue an earlier run (section 4.8)
+bin/svar /tmp/svar.XXXXXX                     # continue it with the script it kept (section 4.8)
+bin/svar --with fix.svar /tmp/svar.XXXXXX     # continue it with some statements replaced (section 4.8)
 bin/svar examples/expand.svar                 # steps that write steps (section 4.12)
 bin/svar --help
 bin/svar --version
@@ -569,6 +626,39 @@ A line with `@after(...)` is affected only by the lines it names, not by every l
 
 The reply separates what was done in this run from what was confirmed in the earlier one.
 
+#### The work directory is the run: hand it back, with or without a fix (0.25.0)
+
+Since 0.25.0 the work directory also keeps the script as it was read and how the run was started (actor, `--in`, the
+script's arguments, the directory it was started in, whether `--auto` was on). Given where a script goes, the directory
+resumes that run:
+
+- `svar WORK` is the kept script run with `--again WORK`: the table above decides line by line. It runs in the
+  directory the earlier run was started in, wherever you type it. Actor, `--in` and arguments come from the earlier
+  run unless you give them again.
+- `svar --with FIX WORK` replaces statements of the kept script first. `FIX` holds named statements only, with no actor
+  line. A statement with a name the script already has replaces that statement whole, from marks on their own lines
+  through the end of a heredoc; a new name is appended. `--with -` reads the fix from standard input.
+- A statement given through `--with` always runs, even when its text is unchanged. To run a step again that was `ok`,
+  write it as it is.
+- The fixed run keeps the composed script in its own work directory, so fixes stack.
+- A plain Bash line in the fix stops everything with exit 2 before anything runs, because it names nothing to replace;
+  to change a Bash block, edit the script and use `--again`. Errors in the fix are reported by the fix's line numbers.
+  A run of a plain Bash script without an actor line takes no `--with` (`svar WORK` still runs it again).
+- `--plan --with FIX WORK` reads the plan after the fix, and runs nothing.
+- A stopped Svar (TERM, INT, HUP) returns its work directory in a last record too: `"interrupted":true`, state
+  `unknown`, and the exit code it always had (143, 130, 129). Before that record come the voices of the lines that
+  had finished and were not printed yet; the lines that were running are named in the reply and in `summary.running`
+  (a member of a `@tx` group that was not settled yet is not voiced: its held write is not written). The lines that
+  finished are in the directory, so handing it back continues the run. A line that was running when Svar was stopped left no result and runs normally when you
+  continue; when running it twice would hurt, give it a `@verify`, or check before it acts. A Svar that is killed
+  outright (KILL) can return nothing.
+
+Lines below a statement that ran again, if they may have side effects, keep their earlier result as `unknown` (second
+row of the table). Put unrelated lines above the ones you may fix, or mark them `@after()`.
+
+A script that is refused before anything runs (exit 2) has no work directory, because no run began: fix the script and
+pass it again.
+
 ### 4.9 Long output and bytes
 
 - A field (`out`, `err`) longer than `SVAR_MAX` (4000) characters is shown with its head and its tail, and a marker in between that says how much was taken out. Characters are code points, not bytes or UTF-16 units.
@@ -931,7 +1021,8 @@ Inside a `|*` item: `SVAR_ITEM`, `SVAR_INDEX`.
 | Says a file was written | `write` reads it back and compares the sha256 |
 | Leaves a server running | `@serve` stops what it started, also when Svar exits early |
 | Runs unrelated steps one by one | A line starts when what it waits for is done; `\|*` |
-| Runs everything again when one step does not pass | `--again` |
+| Runs everything again when one step does not pass | `--again`; `svar WORK` continues a run from the work directory it returned (0.25.0) |
+| Writes the whole script again to fix one line | `svar --with FIX WORK` replaces the named statements and continues; what passed does not run again (0.25.0) |
 | Forgets who ran what, and where | No actor, no run. `actor`, `cwd` and `observed` are in the record |
 | Trips over CR LF or a non-ASCII path on another machine | One interpreter; CR LF handled the same way everywhere; paths converted for the reader |
 | Generates commands and runs them unchecked | `svar`: generated statements are parsed and run with every check; a fixed script is read before anything runs |
@@ -977,6 +1068,8 @@ bash tests/mutate.sh      # break bin/svar one place at a time; every break has 
 - `tests/mutate.sh` runs the mutations in parallel, one worker per CPU; a worker takes the next mutation when it is done, and the results are printed in the order of the inventory. `SVAR_MUT_JOBS=1` runs them one at a time, `SVAR_MUT` selects a subset. A mutation that the script lists as surviving on this host is only applied, not run against the fences (`飛ばした`); `SVAR_MUT_CONFIRM_GREEN=1` runs the fences for those too. The mutations whose fences measure time (`term_leaves_lines`, `timeout_no_kill`, `after_chunk_early`, `expand_timeout_err`) run alone, after the parallel ones.
 
 Earlier releases' commands, counts and platform-specific skips are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
+
+Svar 0.25.0 passed 533 main-suite checks on Windows Git Bash (5 skipped) and 472 on WSL (0 skipped). The 25 new checks pass on both systems; 21 of them do not pass on 0.24.6. The laws and language suites passed 33 and 87 checks on Windows, 33 and 90 on WSL. The 20 new mutations are red on both systems. The whole inventory of mutations was run again on WSL: 270 red, 15 skipped as correctly surviving there, none green. On a first pass `law_pipe_heredoc` survived, and it survives on 0.24.6 as well (0.24.4 to 0.24.6 did not rerun the whole inventory); one more run in `tests/laws.sh` turns it red on both systems. The whole inventory was not rerun on Windows.
 
 Svar 0.24.6 passed 447 main-suite checks on WSL (0 skipped). On Windows Git Bash the 17 new checks passed (16 of them do not pass on 0.24.5); the rest of the main suite was not run there. The ten new mutations and 18 older ones around `|` are red on WSL.
 
@@ -1060,9 +1153,10 @@ The laws are finite examples run on the real interpreter, not a proof over all p
 | 0.24.1 | An issue from outside (#1): `--again ""` silently started a fresh run, so a resume path taken from an empty shell variable repeated side effects. An option given an empty value is now refused before anything runs (exit 2): `--again`, `--in` and `--as`, and in the one-line form `--expect`, `--reject`, `--timeout`, `--len`, `--sha256` and `--in`, where an empty value had silently removed a fence. A value-taking option of the one-line form given no value at all is refused too (it used to spin on `shift 2`; `--sha256` ended with an unbound variable). An empty `@expect("")` or `@reject("")` is refused when the script is read: it matched everything and checked nothing. `SVAR_AS` and `SVAR_IN` set to an empty string still mean "not set". New fences: the section `empty_values_first` of `tests/test.sh`; new mutations: `empty_option_ok`, `empty_c_option_ok`, `missing_value_loops`, `empty_pattern_ok`. |
 | 0.24.2 | Two fixes. (1) One leading UTF-8 byte order mark is skipped when a script is read, from a file or from standard input (`svar -`). Windows PowerShell 5.1 and some editors write it; it hid the actor line, and the run stopped with exit 2 (`Missing actor`; `docs/HOLES.md` #20). When a mark is removed, a plain Bash file runs from the copy instead of its own path, because Bash would read the mark as part of the first command name. Only the first mark is skipped. (2) On an `sh` line, `$_` at the start of the script is again the value Bash starts with; it was `EXIT`, the last argument of the trap that 0.16.0 sets through `BASH_ENV`. With a caller's `BASH_ENV`, `$_` is what its last command left, as in plain Bash (it was the path of that file). New fences: the sections `bom_first` and `underscore_start` of `tests/test.sh`; new mutations: `bom_kept`, `bom_pure_orig`, `underscore_lost`, `underscore_user_lost`. |
 | 0.24.3 | Five fixes, from issues #2 to #6. (1) `--again` checks a kept `write` again against its `@expect` and `@reject`; a write that did not pass no longer becomes `ok`. (2) `Broken pipe` on standard error excuses only the exit codes a writer ends with when its reader closes (1, 101, 120); an unrelated message no longer makes exit 7 on the left `ok`. (3) `grep` and `cmp` are checked before a script is read (exit 2, `"missing"` in the JSON). While running, grep's exit 2 or more makes the line `unknown`, and a comparison that `cmp` could not finish keeps the earlier result as `unknown` instead of acting twice. (4) Under `--again`, a line no longer waits for a line above that waits for it through a group (`@tx`); the two used to wait for each other and ended as `err` without starting. A line that never started is now reported as such. (5) `@undo` and `@after()` on a line of their own attach to the next statement. New fences: the section `i243_*` of `tests/test.sh`; 13 new mutations. |
-| 0.24.6 | Three fixes, from issues #7 to #9, which another Claude reported after running this repository. (1) One command after a checking pipeline (`bash check.sh \| tail -n 1; echo done`) made the line `ok` and let `?.` through, because only the last pipeline was read. A DEBUG trap now reads every top-level pipeline, and earlier ones follow the rules of the last. `false \| cat; true` is `err` too; to ignore a left on purpose, state a success condition with `@expect` or `@reject`. (2) `script/test \| tail` was read as the builtin `test`, and sudo's own exit 1 in `sudo grep ... \| tail` as grep finding nothing. (3) `--fix` proposes `?\|` and `?\|*` where it only proposed `?.`. New fences: the section `i246_*` of `tests/test.sh`; 10 new mutations. |
-| 0.24.5 | A mark right after `=` (`name = @strict sh(...)`) is read as a mark. The line used to become plain Bash and end with `name: command not found` (127) while the other lines ran. A misspelled mark there is refused before anything runs, and a mark at the end of a statement is refused with the places where marks go. |
 | 0.24.4 | Two fixes and one correction. (1) `read("-")` reads the file named `-`; it used to read the standard input of `svar`. (2) The standard error a rescue receives through `!\|` keeps its trailing bytes; a newline was added when there was none, and several were reduced to one. (3) Section 3.4 advised quoting a spliced value as `"{name.out}"`. That does not stop a `$(...)` inside the value from running, so the section now says to hand data over with `{name.path}`, a pipe or `\|*`. |
+| 0.24.5 | A mark right after `=` (`name = @strict sh(...)`) is read as a mark. The line used to become plain Bash and end with `name: command not found` (127) while the other lines ran. A misspelled mark there is refused before anything runs, and a mark at the end of a statement is refused with the places where marks go. |
+| 0.24.6 | Three fixes, from issues #7 to #9, which another Claude reported after running this repository. (1) One command after a checking pipeline (`bash check.sh \| tail -n 1; echo done`) made the line `ok` and let `?.` through, because only the last pipeline was read. A DEBUG trap now reads every top-level pipeline, and earlier ones follow the rules of the last. `false \| cat; true` is `err` too; to ignore a left on purpose, state a success condition with `@expect` or `@reject`. (2) `script/test \| tail` was read as the builtin `test`, and sudo's own exit 1 in `sudo grep ... \| tail` as grep finding nothing. (3) `--fix` proposes `?\|` and `?\|*` where it only proposed `?.`. New fences: the section `i246_*` of `tests/test.sh`; 10 new mutations. |
+| 0.25.0 | A run returns itself. After another Claude read this repository ("`.` goes on after a step that did not pass", "many rules to learn"), the author said: not by keeping dangerous things from running; if the unfinished run is the return value, it can be fixed and run again without writing it all over. The work directory now keeps the script and how it was started: `svar WORK` continues the run, `svar --with FIX WORK` replaces statements by name first, and a stopped Svar still returns what it had: the voices of the lines that finished, the names of the ones that were running, and its work directory in a last record (`"interrupted":true`). The README opens with three things to remember: Bash's `;`, `&&`, `\|\|` and `\|` are `.`, `?.`, `!.` and `\|` between named lines |
 | 0.11.0 | `--again`: when a line above that may have side effects runs again, earlier results below it are not reused (read-only and `@idem` lines run again, others stay `unknown` with `stale_after`). The reply names lines that exited 0 with stderr and no success condition. A `@serve` that is not ready shows the last check in `err` |
 
 ## The name

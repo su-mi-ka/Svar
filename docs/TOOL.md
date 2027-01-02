@@ -16,14 +16,17 @@ The tool is a Python host adapter; the shell interpreter itself remains Bash-onl
 | `wsl` | Command mode in WSL |
 | `plan` | Parse a script and show its waves without executing |
 | `auto` | Script mode: apply syntax repairs (default true). False preserves strict parsing; plan mode always reads the original script. |
-| `again` | Script mode: work directory from an earlier result |
+| `again` | Work directory from an earlier result. With `script`, that script resumes it (`--again`). Alone, the run resumes from the script kept in the directory (0.25.0) |
+| `fix` | With `again` and no `script`: only the statements to replace or add; the rest of the kept script and the results that passed are reused (`svar --with`, 0.25.0) |
 
-Supply exactly one of command and script. Script mode supports write, pipes, fan-out, @in, @serve and named dependencies.
+Supply exactly one of command and script, or `again` alone (optionally with `fix`). Script mode supports write, pipes, fan-out, @in, @serve and named dependencies.
 Use decorators in script mode; command-only options are rejected there.
 
 The adapter preserves the run directory and returns its path for resumption and full output. It distinguishes serving,
 stopped, failed and reused records. Unknown outcomes remain unknown instead of being described as not executed.
-A whole-tool timeout stops the local process tree and reports that the effect is undetermined.
+When a script reaches its time limit, the adapter first asks Svar to stop (TERM). Svar then returns the voices of the
+lines that finished and its work directory, so the run can be resumed. Only if Svar has not ended 30 seconds later is
+the local process tree stopped, and the effect reported as undetermined.
 
 The host pins a copy of bin/svar in its vendor directory; FIO_SVAR can explicitly select another installation.
 The adapter sources, host configuration and credentials are not part of this shell distribution.
@@ -35,7 +38,10 @@ The adapter sources, host configuration and credentials are not part of this she
 
 `command` にBashの命令、または `script` に名乗りからの記術を渡します。`cwd` で作業場所、
 `plan` で実行しない計画、`again` で前回の「再開と全文の記録」の道を指定できます。
+`again` だけを渡すと、置き場に残した記術で続きから走ります。`again` と `fix`（直す文だけ）を渡すと、
+名前の合う文を置き換えてから続きを走らせます（0.25.0）。
 `script` は行ごとの並列・パイプ・write・一時サービス・読み戻しを扱います。
 
 再開に必要な記録を消さず、返りには維持中・停止・前回の結果・項目ごとの数を表示します。
-道具全体の上限で止めた場合も、どこまで実行されたかは未確定として返します。
+記術の上限が来たら、先に svar へ止まるよう伝えます。svar は終わっていた行の声と置き場を返すので、続きから走らせられます。
+それでも終わらない時だけ子ごと止め、どこまで実行されたかは未確定として返します。
